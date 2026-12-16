@@ -1,5 +1,5 @@
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -32,6 +32,16 @@ class InvestigationReport(AgentSchema):
     suspected_root_cause: str = Field(min_length=1)
     confidence: float = Field(ge=0.0, le=1.0)
 
+    scope_classification: Literal[
+        "in_scope",
+        "feature_not_found",
+        "out_of_scope",
+        "needs_clarification",
+        "insufficient_evidence",
+    ] = "in_scope"
+
+    scope_reason: str = ""
+
     evidence: list[InvestigationEvidence]
     assumptions: list[str]
     additional_information_needed: list[str]
@@ -50,6 +60,14 @@ class ValidationReport(AgentSchema):
     validated: bool
     root_cause: str | None = None
     confidence: float = Field(ge=0.0, le=1.0)
+
+    rejection_reason: Literal[
+        "none",
+        "feature_not_found",
+        "out_of_scope",
+        "needs_clarification",
+        "insufficient_evidence",
+    ] = "none"
 
     supporting_evidence: list[InvestigationEvidence]
     counterevidence: list[InvestigationEvidence]

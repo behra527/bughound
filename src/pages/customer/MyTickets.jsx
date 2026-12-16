@@ -37,7 +37,7 @@ export default function MyTickets() {
   }
 
   return (
-    <Shell title="My Tickets" subtitle="View and track all your bug reports, AI agents’ progress, and final resolution.">
+    <Shell title="Tickets" subtitle="Search a ticket, or open one to see the current stage.">
       <div className="grid-4" style={{ marginBottom: 14 }}>
         {[[Ticket, 'purple', counts.total, 'Total Tickets'], [Clock3, 'amber', counts.progress, 'In Progress'], [CheckCircle2, 'green', counts.resolved, 'Resolved'], [XCircle, 'red', counts.rejected, 'Rejected']].map(([Icon, tone, value, label]) => (
           <div className={`stat ${tone}`} key={label}><div className="ico"><Icon size={18} /></div><div><b>{value}</b><span>{label}</span></div></div>
@@ -50,7 +50,6 @@ export default function MyTickets() {
             <select className="select" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1) }}>
               {['All Status', 'In Progress', 'Investigating', 'Resolved', 'Rejected'].map((s) => <option key={s}>{s}</option>)}
             </select>
-            <select className="select"><option>All Time</option><option>Last 7 days</option><option>Last 30 days</option></select>
             <select className="select" value={sort} onChange={(e) => setSort(e.target.value)}>
               <option>Newest First</option><option>Oldest First</option>
             </select>
@@ -78,19 +77,33 @@ export default function MyTickets() {
           <div className="card">
             <div className="card-head">
               <h3>Ticket Details</h3>
-              <button className="linkish" onClick={() => navigate(`/customer/tickets/${current.id}`)}>View Full Details →</button>
+              <button className="linkish" onClick={() => navigate(`/customer/tickets/${current.id}`)}>Open</button>
             </div>
-            <div className="banner-top"><b style={{ color: '#7c3aed' }}>{current.id}</b> <b>{current.title}</b></div>
+            <div className="banner-top"><b className="id-accent">{current.id}</b> <b>{current.title}</b></div>
             <div className="meta">
               <span className="repo-chip">{current.repo}</span>
               <span className="repo-chip">{current.branch}</span>
               <StatusBadge status={current.status} />
             </div>
-            <h3 style={{ marginTop: 16 }}>AI Agents Progress</h3>
-            <LinePipeline active={current.status === 'Resolved' ? 5 : current.status === 'Investigating' ? 0 : 2} />
-            <div className="card" style={{ background: '#f7f3ff', marginTop: 8 }}>
-              <b>Current Activity</b>
-              <p className="hint">Agent 3 is generating the code fix based on the validated root cause...</p>
+            <h3 style={{ marginTop: 16 }}>Pipeline</h3>
+            <LinePipeline ticket={current} />
+            <div className="card" style={{ background: current.backend_status === 'root_cause_unverified' ? '#fff5f5' : 'var(--surface)', marginTop: 8 }}>
+              <b>Right now</b>
+              <p className="hint">
+                {current.backend_status === 'root_cause_unverified'
+                  ? `The cause could not be confirmed. ${current.validation_report?.rationale || 'More detail is needed.'}`
+                  : current.backend_status === 'resolved'
+                  ? 'The pull request is open.'
+                  : current.backend_status === 'awaiting_approval'
+                  ? 'Tests passed. Waiting for an admin to approve the patch.'
+                  : current.backend_status === 'testing'
+                  ? 'The patch is in the test runner.'
+                  : current.backend_status === 'patching'
+                  ? 'A patch is being written from the confirmed cause.'
+                  : current.backend_status === 'validating'
+                  ? 'The suspected cause is being checked against the repository.'
+                  : 'The repository and the bug report are being read.'}
+              </p>
             </div>
             <div className="kv" style={{ marginTop: 12 }}>
               <span>Created At</span><b>{current.created}</b>

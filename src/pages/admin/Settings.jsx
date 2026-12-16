@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
-import { Eye, Plus, RefreshCw, Search, UserPlus } from 'lucide-react'
+import { Eye, Key, Plus, RefreshCw, Search } from 'lucide-react'
 import Shell from '../../components/Shell'
 import { Pager, StatusBadge } from '../../components/ui'
 import { useApp } from '../../context'
 import { apiRequest } from '../../api'
 
-const sections = ['Integrations', 'AI / OpenRouter', 'GitHub', 'Access Control', 'General Settings', 'Audit Logs']
+const sections = ['Integrations', 'Model', 'GitHub', 'Access', 'General', 'Audit log']
 
 export default function Settings() {
   const { people, createCustomer, refreshCustomers, notify } = useApp()
@@ -17,6 +17,11 @@ export default function Settings() {
   const [view, setView] = useState(null)
   const [integrations, setIntegrations] = useState(null)
   const [audit, setAudit] = useState([])
+  const [githubToken, setGithubToken] = useState('')
+  const [savingToken, setSavingToken] = useState(false)
+  const [openrouterKey, setOpenrouterKey] = useState('')
+  const [openrouterModel, setOpenrouterModel] = useState('')
+  const [savingOrKey, setSavingOrKey] = useState(false)
 
   useEffect(() => {
     apiRequest('/admin/integrations').then(setIntegrations).catch((error) => setIntegrations({ error: error.message }))
@@ -43,15 +48,64 @@ export default function Settings() {
     }
   }
 
+  const saveOpenRouterKey = async (e) => {
+    e.preventDefault()
+    if (!openrouterKey.trim()) {
+      notify('Please enter an OpenRouter API Key')
+      return
+    }
+    setSavingOrKey(true)
+    try {
+      const body = { api_key: openrouterKey.trim() }
+      if (openrouterModel.trim()) body.model = openrouterModel.trim()
+      const res = await apiRequest('/admin/settings/openrouter-key', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      })
+      notify(`OpenRouter key updated (${res.masked_value})`)
+      setOpenrouterKey('')
+      setOpenrouterModel('')
+      const updated = await apiRequest('/admin/integrations')
+      setIntegrations(updated)
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setSavingOrKey(false)
+    }
+  }
+
+  const saveGitHubToken = async (e) => {
+    e.preventDefault()
+    if (!githubToken.trim()) {
+      notify('Please enter a GitHub Personal Access Token')
+      return
+    }
+    setSavingToken(true)
+    try {
+      const res = await apiRequest('/admin/settings/github-token', {
+        method: 'POST',
+        body: JSON.stringify({ token: githubToken.trim() }),
+      })
+      notify(`GitHub Token updated successfully (${res.masked_value})`)
+      setGithubToken('')
+      const updated = await apiRequest('/admin/integrations')
+      setIntegrations(updated)
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setSavingToken(false)
+    }
+  }
+
   return (
-    <Shell title="Customer Management & System Settings" subtitle="Manage customers, user accounts, and configure system integrations (OpenRouter, GitHub, etc.).">
+    <Shell title="Settings" subtitle="Customers, model access, and the GitHub token.">
       <div className="card" style={{ marginBottom: 14 }}>
         <div className="card-head">
-          <div><h3><UserPlus size={16} /> Customer Management</h3><p className="hint">Create, view, update, and manage customer accounts and their projects/tickets.</p></div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div><h3>Customers</h3><p className="hint">Only an admin can create an account. Customers can’t sign themselves up.</p></div>
+          <div className="toolbar">
             <label className="search"><Search size={14} /><input value={query} onChange={(e) => { setQuery(e.target.value); setPage(1) }} placeholder="Search by name, email, or company..." /></label>
             <button className="btn btn-ghost" title="Refresh customers" onClick={() => refreshCustomers().catch((error) => notify(error.message))}><RefreshCw size={14} /></button>
-            <button className="btn btn-primary" onClick={() => setShowAdd(true)}><Plus size={14} /> Add Customer</button>
+            <button className="btn btn-primary" onClick={() => setShowAdd(true)}><Plus size={14} /> Add customer</button>
           </div>
         </div>
         <div className="grid-4">
@@ -90,38 +144,57 @@ export default function Settings() {
       </div>
 
       <div className="card">
-        <h3>System Settings</h3>
-        <p className="hint">Configure integrations, AI model settings, access control, and general system preferences.</p>
-        <div className="split" style={{ gridTemplateColumns: '220px 1fr' }}>
+        <h3>Workspace</h3>
+        <p className="hint">Keys stay on the server. Saving one here does not edit a file on disk.</p>
+        <div className="split settings-layout">
           <div className="subnav">
             {sections.map((name) => <button key={name} className={section === name ? 'on' : ''} onClick={() => setSection(name)}>{name}</button>)}
           </div>
           <div>
             <div className="card-head"><h3>Integrations</h3><span className={`badge ${integrations?.error ? 'b-rejected' : 'b-progress'}`}>{integrations?.error || (integrations ? 'Live configuration status' : 'Loading status…')}</span></div>
-            {(section === 'Integrations' || section === 'AI / OpenRouter' || section === 'GitHub') && (
+            {(section === 'Integrations' || section === 'Model' || section === 'GitHub') && (
               <div className="two-col">
                 <div className="card">
-                  <div className="card-head"><h3>OpenRouter (AI Agents)</h3><span className={`badge ${integrations?.openrouter_configured ? 'b-resolved' : 'b-rejected'}`}>{integrations?.openrouter_configured ? 'Configured' : 'Not configured'}</span></div>
-                  <div className="field"><label>API Key</label><input type="password" disabled placeholder={integrations?.openrouter_configured ? 'Configured on backend' : 'Set OPENROUTER_API_KEY on backend'} /></div>
-                  <div className="field"><label>API Base URL</label><input readOnly value="https://openrouter.ai/api/v1" /></div>
-                  <div className="field"><label>Default Model</label><input readOnly value={integrations?.openrouter_model || 'Not configured'} /></div>
-                  <p className="hint">Credentials are loaded by the backend and are never returned to the browser.</p>
+                  <div className="card-head"><h3>Model provider</h3><span className={`badge ${integrations?.openrouter_configured ? 'b-resolved' : 'b-rejected'}`}>{integrations?.openrouter_configured ? 'Configured' : 'Missing key'}</span></div>
+                  <div className="field"><label>Current Model</label><input type="text" readOnly value={integrations?.openrouter_model || 'Not configured'} /></div>
+                  <form onSubmit={saveOpenRouterKey} style={{ marginTop: 10 }}>
+                    <div className="field">
+                      <label>OpenRouter API key</label>
+                      <input type="password" value={openrouterKey} onChange={(e) => setOpenrouterKey(e.target.value)} placeholder="sk-or-..." />
+                    </div>
+                    <div className="field">
+                      <label>Model override</label>
+                      <input type="text" value={openrouterModel} onChange={(e) => setOpenrouterModel(e.target.value)} placeholder={integrations?.openrouter_model || 'e.g. openai/gpt-4o'} />
+                    </div>
+                    <button className="btn btn-primary" type="submit" disabled={savingOrKey || !openrouterKey.trim()} style={{ marginTop: 6 }}>
+                      <Key size={14} style={{ marginRight: 6 }} /> {savingOrKey ? 'Saving…' : 'Save key'}
+                    </button>
+                  </form>
+                  <p className="hint" style={{ marginTop: 8 }}>Replaces the active key. The backend does not need a restart.</p>
                 </div>
                 <div className="card">
-                  <div className="card-head"><h3>GitHub Integration</h3><span className={`badge ${integrations?.github_write_configured ? 'b-resolved' : 'b-progress'}`}>{integrations?.github_write_configured ? 'Write access configured' : 'Public read only'}</span></div>
-                  <div className="field"><label>Write Token</label><input type="password" disabled placeholder={integrations?.github_write_configured ? 'Configured on backend' : 'Set GITHUB_TOKEN on backend'} /></div>
-                  <div className="field"><label>Authorized Repositories</label><input readOnly value={integrations ? integrations.authorized_repository_count : 'Loading…'} /></div>
-                  <p className="hint">Only public repositories explicitly listed in AUTHORIZED_REPOSITORIES can be analyzed or modified.</p>
+                  <div className="card-head"><h3>GitHub</h3><span className={`badge ${integrations?.github_write_configured ? 'b-resolved' : 'b-progress'}`}>{integrations?.github_write_configured ? 'Can open pull requests' : 'Read only'}</span></div>
+                  <div className="field"><label>Current Active Token</label><input type="text" readOnly value={integrations?.github_token_masked || (integrations?.github_write_configured ? 'Configured' : 'Not configured')} /></div>
+                  <form onSubmit={saveGitHubToken} style={{ marginTop: 10 }}>
+                    <div className="field">
+                      <label>Personal access token</label>
+                      <input type="password" value={githubToken} onChange={(e) => setGithubToken(e.target.value)} placeholder="ghp_... or github_pat_..." />
+                    </div>
+                    <button className="btn btn-primary" type="submit" disabled={savingToken || !githubToken.trim()} style={{ marginTop: 6 }}>
+                      <Key size={14} style={{ marginRight: 6 }} /> {savingToken ? 'Saving…' : 'Save token'}
+                    </button>
+                  </form>
+                  <p className="hint" style={{ marginTop: 8 }}>Used only to open a pull request after approval. Merges stay manual.</p>
                 </div>
               </div>
             )}
-            {section === 'Access Control' && <div className="card"><p>Only Admin creates customer accounts. Customers cannot self-register.</p></div>}
-            {section === 'General Settings' && <div className="card"><p>Workflow configuration is managed through the backend environment. Automatic merge is disabled.</p></div>}
-            {section === 'Audit Logs' && <div className="card">{audit.map((entry) => <p key={entry.id}><b>{entry.action.replaceAll('_', ' ')}</b><br /><span className="hint">Ticket {entry.ticket_id ?? 'system'} · {entry.created_at}</span></p>)}{!audit.length && <p className="hint">No audit events have been recorded.</p>}</div>}
+            {section === 'Access' && <div className="card"><p>Customers don’t register themselves. Create the account here and send them the password a different way.</p></div>}
+            {section === 'General' && <div className="card"><p>Runs start only after an admin attaches a repository. Nothing merges on its own.</p></div>}
+            {section === 'Audit log' && <div className="card">{audit.map((entry) => <p key={entry.id}><b>{entry.action.replaceAll('_', ' ')}</b><br /><span className="hint">Ticket {entry.ticket_id ?? 'system'} · {entry.created_at}</span></p>)}{!audit.length && <p className="hint">No audit events have been recorded.</p>}</div>}
             <div className="two-col" style={{ marginTop: 12 }}>
               <div className="card">
-                <h3>Agent Workflow</h3>
-                <p>Investigator, validator, and patch generation run sequentially after ticket intake. Test execution is delegated to the configured external runner.</p>
+                <h3>Pipeline</h3>
+                <p>Read, confirm, then write the patch. Tests run on the external runner, not in this app.</p>
               </div>
               <div className="card">
                 <h3>GitHub Safety</h3>

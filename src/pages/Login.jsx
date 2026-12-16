@@ -31,9 +31,9 @@ export default function Login() {
   return (
     <AuthLayout>
       <form className="auth-card" onSubmit={submit}>
-        <div className="center-brand"><Bot /> AI BugFixer</div>
-        <h2>Login to Your Account</h2>
-        <p className="sub">Access the AI bug resolution platform</p>
+        <div className="center-brand"><Bot /> BugHound</div>
+        <h2>Sign in</h2>
+        <p className="sub">Use the account your administrator created.</p>
         <div className="field">
           <label><Mail size={14} /> Email Address</label>
           <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Enter your email" />
@@ -47,11 +47,11 @@ export default function Login() {
         </div>
         <div className="row-between">
           <label className="check"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember me</label>
-          <Link to="/forgot-password" style={{ color: '#7c3aed', fontWeight: 700 }}>Forgot Password?</Link>
+          <Link to="/forgot-password" className="linkish">Forgot password</Link>
         </div>
         {error && <p className="hint" style={{ color: '#dc2626' }}>{error}</p>}
-        <button className="btn btn-primary btn-block" type="submit"><ArrowRight size={16} /> Login</button>
-        <div className="demo">Customer accounts are created by an administrator.</div>
+        <button className="btn btn-primary btn-block" type="submit">Sign in <ArrowRight size={16} /></button>
+        <div className="demo">Need an account? Ask your administrator.</div>
       </form>
     </AuthLayout>
   )

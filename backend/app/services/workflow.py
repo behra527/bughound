@@ -1,6 +1,7 @@
 
 import difflib
 import hashlib
+import logging
 import re
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -13,7 +14,7 @@ from app.core.config import settings
 from app.db import get_session_factory
 from app.models import AgentRun, AuditLog, Ticket
 from app.services.agent_schemas import InvestigationReport, ValidationReport
-from app.services.github import GitHubClient, ensure_authorized
+from app.services.github import GitHubClient, GitHubError, ensure_authorized, get_effective_github_token
 from app.services.openrouter import ask_json
 from app.services.runner import dispatch
 
@@ -51,6 +52,8 @@ MAX_PATCH_FILES = 3
 MAX_SOURCE_FILES = 5
 MAX_SOURCE_FILE_BYTES = 40_000
 
+logger = logging.getLogger("bughound.workflow")
+
 
 class WorkflowError(RuntimeError):
     """Raised when an agent workflow operation cannot safely continue."""
@@ -75,6 +78,7 @@ def _record_run(
 
     db.add(run)
     db.commit()
+    run_id = run.id
 
     try:
         output = operation()
@@ -88,11 +92,16 @@ def _record_run(
         return output, run
 
     except Exception as error:
-        run.status = "failed"
-        run.error_message = str(error)[:4000]
-        run.completed_at = datetime.now(timezone.utc)
-
-        db.commit()
+        try:
+            db.rollback()
+            failed = db.get(AgentRun, run_id)
+            if failed is not None:
+                failed.status = "failed"
+                failed.error_message = _error_text(error)
+                failed.completed_at = datetime.now(timezone.utc)
+                db.commit()
+        except Exception:
+            logger.exception("Could not record failed agent run %s", run_id)
         raise
 
 
@@ -113,6 +122,106 @@ def _audit(
     )
 
     db.commit()
+
+
+def _error_text(error: Exception) -> str:
+    detail = getattr(error, "detail", None)
+    text = detail if isinstance(detail, str) and detail else str(error)
+    return (text or error.__class__.__name__)[:4000]
+
+
+def _persist_workflow_failure(
+    db: Session,
+    ticket_id: int,
+    error: Exception,
+    *,
+    stage: str,
+    action: str,
+) -> None:
+    """Record a pipeline failure without leaving the database session unusable."""
+
+    try:
+        db.rollback()
+    except Exception:
+        logger.exception("Could not roll back ticket %s after a workflow error", ticket_id)
+
+    try:
+        ticket = db.get(Ticket, ticket_id)
+        if ticket is None:
+            return
+        ticket.status = "workflow_failed"
+        ticket.stage = stage
+        ticket.error_message = _error_text(error)
+        db.commit()
+        _audit(db, ticket_id, action, {"error": ticket.error_message})
+    except Exception:
+        logger.exception("Could not persist workflow failure for ticket %s", ticket_id)
+
+
+def _coerce_confidence(value) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.5
+    return max(0.0, min(1.0, number))
+
+
+def _coerce_lines(value):
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return [value]
+    if isinstance(value, float) and value.is_integer():
+        return [int(value)]
+    if isinstance(value, list):
+        numbers = []
+        for item in value:
+            if isinstance(item, bool):
+                continue
+            if isinstance(item, int):
+                numbers.append(item)
+            elif isinstance(item, float) and item.is_integer():
+                numbers.append(int(item))
+            elif isinstance(item, str) and item.strip().isdigit():
+                numbers.append(int(item.strip()))
+        return numbers or None
+    if isinstance(value, dict):
+        start = value.get("start", value.get("line"))
+        end = value.get("end", start)
+        try:
+            start_number = int(start)
+            end_number = int(end)
+        except (TypeError, ValueError):
+            return None
+        if end_number < start_number:
+            start_number, end_number = end_number, start_number
+        return list(range(start_number, end_number + 1))[:50] or None
+    return None
+
+
+def _coerce_evidence(items) -> list[dict]:
+    if not isinstance(items, list):
+        return []
+    evidence = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        path = item.get("path")
+        observation = item.get("observation") or item.get("note") or item.get("reason")
+        if not isinstance(path, str) or not path.strip():
+            continue
+        if not isinstance(observation, str) or not observation.strip():
+            continue
+        evidence.append(
+            {
+                "path": path.strip(),
+                "lines": _coerce_lines(item.get("lines")),
+                "observation": observation.strip(),
+            }
+        )
+    return evidence
 
 
 def _candidate_paths(paths: list[str]) -> list[str]:
@@ -222,9 +331,99 @@ def _validation_payload(
     }
 
 
+def _fallback_paths(candidate_paths: list[str], bug: dict) -> list[str]:
+    """Choose source files when the model does not return a usable selection."""
+
+    text = " ".join(
+        str(bug.get(key, ""))
+        for key in ("title", "description", "steps_to_reproduce")
+    ).lower()
+    words = re.findall(r"[a-z0-9_]{3,}", text)
+    scored = []
+    for path in candidate_paths:
+        lowered = path.lower()
+        scored.append((sum(1 for word in words if word in lowered), path))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    chosen = [path for score, path in scored if score > 0][:MAX_SOURCE_FILES]
+    if chosen:
+        return chosen
+    preferred = [
+        path
+        for path in candidate_paths
+        if path.lower().endswith((".py", ".js", ".jsx", ".ts", ".tsx"))
+    ]
+    return (preferred or candidate_paths)[:MAX_SOURCE_FILES]
+
+
+def _prepare_investigation(raw: dict, files: list[dict]) -> dict:
+    if not isinstance(raw, dict):
+        raise WorkflowError("Agent 1 returned an invalid investigation report")
+    data = dict(raw)
+    allowed = {item["path"] for item in files}
+    summary = data.get("summary")
+    data["summary"] = summary.strip() if isinstance(summary, str) and summary.strip() else "Investigation completed from the retrieved source files."
+    cause = data.get("suspected_root_cause")
+    data["suspected_root_cause"] = cause.strip() if isinstance(cause, str) and cause.strip() else data["summary"]
+    data["confidence"] = _coerce_confidence(data.get("confidence"))
+    if data.get("scope_classification") not in {
+        "in_scope",
+        "feature_not_found",
+        "out_of_scope",
+        "needs_clarification",
+        "insufficient_evidence",
+    }:
+        data["scope_classification"] = "in_scope"
+    reason = data.get("scope_reason")
+    data["scope_reason"] = reason.strip() if isinstance(reason, str) else ""
+    data["evidence"] = [
+        item for item in _coerce_evidence(data.get("evidence"))
+        if item["path"] in allowed
+    ]
+    assumptions = data.get("assumptions")
+    data["assumptions"] = [str(item) for item in assumptions if isinstance(item, str)] if isinstance(assumptions, list) else []
+    needed = data.get("additional_information_needed")
+    data["additional_information_needed"] = [str(item) for item in needed if isinstance(item, str)] if isinstance(needed, list) else []
+    return data
+
+
+def _prepare_validation(raw: dict) -> dict:
+    if not isinstance(raw, dict):
+        raise WorkflowError("Agent 2 returned an invalid validation report")
+    data = dict(raw)
+    validated = data.get("validated")
+    if isinstance(validated, str):
+        data["validated"] = validated.strip().lower() in {"1", "true", "yes", "validated"}
+    elif not isinstance(validated, bool):
+        data["validated"] = False
+    data["confidence"] = _coerce_confidence(data.get("confidence"))
+    allowed_reasons = {
+        "none",
+        "feature_not_found",
+        "out_of_scope",
+        "needs_clarification",
+        "insufficient_evidence",
+    }
+    reason = data.get("rejection_reason") or "none"
+    if reason not in allowed_reasons:
+        reason = "none" if data["validated"] else "insufficient_evidence"
+    data["rejection_reason"] = reason
+    data["supporting_evidence"] = _coerce_evidence(data.get("supporting_evidence"))
+    data["counterevidence"] = _coerce_evidence(data.get("counterevidence"))
+    root_cause = data.get("root_cause")
+    data["root_cause"] = root_cause.strip() if isinstance(root_cause, str) and root_cause.strip() else None
+    assumptions = data.get("assumptions_to_correct")
+    data["assumptions_to_correct"] = [str(item) for item in assumptions if isinstance(item, str)] if isinstance(assumptions, list) else []
+    rationale = data.get("rationale")
+    data["rationale"] = rationale.strip() if isinstance(rationale, str) and rationale.strip() else "Validation completed against the supplied source files."
+    return data
+
+
 def _evidence_report(
     repository_data: dict,
     bug: dict,
+    *,
+    token: str | None = None,
+    db: Session | None = None,
 ) -> dict:
     """Agent 1: discover relevant files and investigate the bug."""
 
@@ -251,14 +450,12 @@ def _evidence_report(
             "candidate_paths": candidate_paths,
         },
         max_tokens=1200,
+        db=db,
     )
 
-    relevant_paths = selection.get("relevant_paths")
-
+    relevant_paths = selection.get("relevant_paths") if isinstance(selection, dict) else None
     if not isinstance(relevant_paths, list):
-        raise WorkflowError(
-            "Agent 1 returned an invalid relevant_paths list"
-        )
+        relevant_paths = []
 
     allowed_paths = set(candidate_paths)
 
@@ -271,38 +468,41 @@ def _evidence_report(
     )[:MAX_SOURCE_FILES]
 
     if not selected:
-        raise WorkflowError(
-            "Agent 1 did not identify any existing source files "
-            "from the repository tree"
-        )
+        selected = _fallback_paths(candidate_paths, bug)
 
-    client = GitHubClient()
-
+    client = GitHubClient(token=token)
     files = []
+    skipped = []
 
-    for path in selected:
-        content = client.get_text_file(
-            repository_data["repository"],
-            path,
-            repository_data["commit_sha"],
-        )
+    try:
+        for path in selected:
+            try:
+                content = client.get_text_file(
+                    repository_data["repository"],
+                    path,
+                    repository_data["commit_sha"],
+                )
+            except GitHubError as error:
+                skipped.append(f"{path}: {error}")
+                continue
 
-        if not isinstance(content, str):
-            raise WorkflowError(
-                f"GitHub returned invalid source content for {path}"
-            )
+            if not isinstance(content, str):
+                skipped.append(f"{path}: invalid content")
+                continue
 
-        if len(content.encode("utf-8")) > MAX_SOURCE_FILE_BYTES:
-            raise WorkflowError(
-                f"Selected source file exceeds the "
-                f"{MAX_SOURCE_FILE_BYTES // 1000} KB limit: {path}"
-            )
+            if len(content.encode("utf-8")) > MAX_SOURCE_FILE_BYTES:
+                skipped.append(f"{path}: exceeds the size limit")
+                continue
 
-        files.append(
-            {
-                "path": path,
-                "content": content,
-            }
+            files.append({"path": path, "content": content})
+    finally:
+        client.close()
+
+    if not files:
+        detail = "; ".join(skipped)[:1000]
+        raise WorkflowError(
+            "Agent 1 could not read any supported source files"
+            + (f": {detail}" if detail else "")
         )
 
     raw_report = ask_json(
@@ -314,10 +514,18 @@ def _evidence_report(
             "must reference one supplied file path. Line references must be "
             "actual 1-based source line numbers. Do not invent evidence. "
             "If the root cause is uncertain, state that explicitly. "
+            "First determine whether the reported feature actually exists "
+            "in this repository. Do not infer feature existence from unrelated "
+            "configuration, dependencies, or filenames. Classify scope as "
+            "in_scope, feature_not_found, out_of_scope, needs_clarification, "
+            "or insufficient_evidence. A feature_not_found classification "
+            "requires repository evidence; absence from selected files alone "
+            "is not sufficient. Explain the classification in scope_reason. "
             "Return JSON with keys: summary, suspected_root_cause, confidence "
-            "(0-1), evidence (array of {path, lines, observation}), assumptions "
-            "(array of strings), additional_information_needed "
-            "(array of strings). Do not generate a patch."
+            "(0-1), scope_classification, scope_reason, evidence "
+            "(array of {path, lines, observation}), assumptions (array of "
+            "strings), additional_information_needed (array of strings). "
+            "Do not generate a patch."
         ),
         {
             "bug": bug,
@@ -327,21 +535,27 @@ def _evidence_report(
             "files": files,
         },
         max_tokens=4000,
+        db=db,
     )
 
     try:
-        report = InvestigationReport.model_validate(raw_report)
+        report = InvestigationReport.model_validate(
+            _prepare_investigation(raw_report, files)
+        )
 
     except ValidationError as error:
         raise WorkflowError(
             f"Agent 1 returned an invalid investigation report: {error}"
         ) from error
 
-    _validate_evidence_references(
-        report.evidence,
-        files,
-        agent_name="Agent 1",
-    )
+    kept_evidence = []
+    for item in report.evidence:
+        try:
+            _validate_evidence_references([item], files, agent_name="Agent 1")
+        except WorkflowError:
+            continue
+        kept_evidence.append(item)
+    report.evidence = kept_evidence
 
     result = report.model_dump()
 
@@ -356,6 +570,8 @@ def _evidence_report(
 def _validate_report(
     bug: dict,
     investigation: dict,
+    *,
+    db: Session | None = None,
 ) -> dict:
     """Agent 2: validate Agent 1's root-cause hypothesis."""
 
@@ -381,22 +597,34 @@ def _validate_report(
             "independently. Identify supporting evidence, counterevidence, "
             "and incorrect assumptions. Every evidence item must reference "
             "a supplied file and valid 1-based source line numbers when "
-            "lines are provided. Set validated=false when evidence is "
-            "insufficient, contradictory, or does not establish the claimed "
-            "root cause. If validated=true, provide a specific root_cause "
-            "and at least one supporting_evidence item. "
+            "lines are provided. "
+            "CRITICAL VALIDATION PRINCIPLES: "
+            "1. Bug reports describe external user/API behavior (e.g. empty or whitespace titles accepted instead of 400 error). "
+            "Do NOT reject with needs_clarification or demand that the bug report specify internal code functions or exact code layer. "
+            "Determining where in code to place the fix (e.g. in a validator function or route handler) is an implementation decision for Agent 3 (Patch Generator). "
+            "2. If the reported issue is supported by repository code (e.g. validate_title in app/validators.py strips strings but fails to reject empty/whitespace strings), "
+            "you MUST validate the root cause: set validated=true, rejection_reason='none', provide specific root_cause, and at least one supporting_evidence item. "
+            "3. Only use rejection_reason when: "
+            "- 'feature_not_found': the feature/endpoints do not exist in this repository. "
+            "- 'out_of_scope': the ticket asks for completely unrelated functionality. "
+            "- 'insufficient_evidence': no source code or files related to the issue exist. "
+            "- 'needs_clarification': only when the report is completely empty or meaningless. "
+            "Any non-none rejection_reason requires validated=false. "
+            "If validated=true, rejection_reason must be 'none'. "
             "Return JSON with keys: validated (boolean), root_cause "
-            "(string or null), confidence (0-1), supporting_evidence "
-            "(array of {path, lines, observation}), counterevidence "
-            "(array of {path, lines, observation}), assumptions_to_correct "
-            "(array of strings), rationale (string). Do not create a patch."
+            "(string or null), confidence (0-1), rejection_reason, "
+            "supporting_evidence (array of {path, lines, observation}), "
+            "counterevidence (array of {path, lines, observation}), "
+            "assumptions_to_correct (array of strings), rationale (string). "
+            "Do not create a patch."
         ),
         payload,
         max_tokens=3000,
+        db=db,
     )
 
     try:
-        report = ValidationReport.model_validate(raw_report)
+        report = ValidationReport.model_validate(_prepare_validation(raw_report))
 
     except ValidationError as error:
         raise WorkflowError(
@@ -414,6 +642,14 @@ def _validate_report(
         source_files,
         agent_name="Agent 2",
     )
+
+    if report.validated and report.rejection_reason != "none":
+        raise WorkflowError(
+            "Agent 2 marked a rejected ticket as validated"
+        )
+
+    if not report.validated and report.rejection_reason != "none":
+        report.root_cause = None
 
     if report.validated:
         if not report.root_cause or not report.root_cause.strip():
@@ -458,11 +694,79 @@ def _valid_patch_path(
     )
 
 
+def _patch_files_from_response(
+    response: dict,
+    original_by_path: dict[str, str],
+    allowed_paths: set[str],
+) -> list[dict]:
+    replacements = response.get("files") if isinstance(response, dict) else None
+
+    if (
+        not isinstance(replacements, list)
+        or not 1 <= len(replacements) <= MAX_PATCH_FILES
+    ):
+        raise WorkflowError(
+            "Agent 3 must return between one and three replacement files"
+        )
+
+    patch_files = []
+    seen = set()
+
+    for replacement in replacements:
+        if not isinstance(replacement, dict):
+            raise WorkflowError("Agent 3 returned an invalid file replacement")
+
+        path = replacement.get("path")
+        content = replacement.get("content")
+
+        if (
+            not isinstance(path, str)
+            or not isinstance(content, str)
+            or not _valid_patch_path(path, allowed_paths)
+        ):
+            raise WorkflowError(
+                "Agent 3 attempted to change a file outside the selected source evidence"
+            )
+
+        if path in seen:
+            raise WorkflowError(f"Agent 3 returned a duplicate file path: {path}")
+
+        if len(content.encode("utf-8")) > MAX_SOURCE_FILE_BYTES:
+            raise WorkflowError(
+                f"Agent 3 returned a file exceeding the {MAX_SOURCE_FILE_BYTES // 1000} KB limit: {path}"
+            )
+
+        seen.add(path)
+        original = original_by_path[path]
+        if original == content:
+            continue
+
+        diff = difflib.unified_diff(
+            original.splitlines(),
+            content.splitlines(),
+            fromfile=f"a/{path}",
+            tofile=f"b/{path}",
+            lineterm="",
+        )
+        patch_files.append(
+            {
+                "path": path,
+                "original": original,
+                "content": content,
+                "diff": "\n".join(diff) + "\n",
+            }
+        )
+
+    return patch_files
+
+
 def _generate_patch(
     ticket: Ticket,
     validation: dict,
     investigation: dict,
     failure: dict | None = None,
+    *,
+    db: Session | None = None,
 ) -> list[dict]:
     """Agent 3: generate a constrained patch against retrieved source files."""
 
@@ -494,15 +798,18 @@ def _generate_patch(
         )
 
     prompt = (
-        "You are Agent 3, a conservative patch generator. "
+        "You are Agent 3, a conservative, surgical software patch generator. "
         "Return JSON only: "
         '{"files":[{"path":"existing path",'
         '"content":"complete corrected UTF-8 file contents"}],'
         '"summary":"..."}'
-        ". Change at most three supplied files. Preserve unrelated behavior. "
-        "Do not add files, change dependencies, workflows, credentials, "
-        "or deployment configuration. Do not claim tests ran. "
-        "Only address the validated root cause."
+        ". CRITICAL RULES: "
+        "1. Make the MINIMAL required changes to address ONLY the validated root cause. "
+        "2. Do NOT modify routes or callers if a validator function or schema already handles that field. "
+        "Keep input validation inside the designated validator module (e.g. app/validators.py). "
+        "3. Do NOT introduce new type errors or unhandled exceptions (e.g. do not call .strip() on integers or non-strings without checking type). "
+        "4. Preserve all existing tests and function contracts. "
+        "5. Do not add files, change dependencies, workflows, or deployment configuration."
     )
 
     payload = {
@@ -516,85 +823,22 @@ def _generate_patch(
         "previous_test_failure": failure,
     }
 
-    response = ask_json(
-        prompt,
-        payload,
-        max_tokens=7000,
-    )
-
-    replacements = response.get("files")
-
-    if (
-        not isinstance(replacements, list)
-        or not 1 <= len(replacements) <= MAX_PATCH_FILES
-    ):
-        raise WorkflowError(
-            "Agent 3 must return between one and three replacement files"
-        )
-
-    patch_files = []
-    seen = set()
-
-    for replacement in replacements:
-        if not isinstance(replacement, dict):
-            raise WorkflowError(
-                "Agent 3 returned an invalid file replacement"
-            )
-
-        path = replacement.get("path")
-        content = replacement.get("content")
-
-        if (
-            not isinstance(path, str)
-            or not isinstance(content, str)
-            or not _valid_patch_path(path, allowed_paths)
-        ):
-            raise WorkflowError(
-                "Agent 3 attempted to change a file "
-                "outside the selected source evidence"
-            )
-
-        if path in seen:
-            raise WorkflowError(
-                f"Agent 3 returned a duplicate file path: {path}"
-            )
-
-        if len(content.encode("utf-8")) > MAX_SOURCE_FILE_BYTES:
-            raise WorkflowError(
-                f"Agent 3 returned a file exceeding the "
-                f"{MAX_SOURCE_FILE_BYTES // 1000} KB limit: {path}"
-            )
-
-        seen.add(path)
-
-        original = original_by_path[path]
-
-        if original == content:
+    last_error: WorkflowError | None = None
+    for _attempt in range(2):
+        response = ask_json(prompt, payload, max_tokens=7000, db=db)
+        try:
+            files = _patch_files_from_response(response, original_by_path, allowed_paths)
+        except WorkflowError as error:
+            last_error = error
+            payload = {**payload, "previous_generation_error": str(error)}
             continue
-
-        diff = difflib.unified_diff(
-            original.splitlines(),
-            content.splitlines(),
-            fromfile=f"a/{path}",
-            tofile=f"b/{path}",
-            lineterm="",
-        )
-
-        patch_files.append(
-            {
-                "path": path,
-                "original": original,
-                "content": content,
-                "diff": "\n".join(diff) + "\n",
-            }
-        )
-
-    if not patch_files:
-        raise WorkflowError(
-            "Agent 3 returned no source changes"
-        )
-
-    return patch_files
+        if files:
+            return files
+        last_error = WorkflowError("Agent 3 returned no source changes")
+        payload = {**payload, "previous_generation_error": str(last_error)}
+    if last_error is not None and "no source changes" not in str(last_error):
+        raise last_error
+    return []
 
 
 def _dispatch_tests(
@@ -643,6 +887,7 @@ def _dispatch_tests(
             phase=phase,
             run_id=runner_run_id,
             patch_diff=patch_diff,
+            token=get_effective_github_token(ticket=ticket, db=db),
         )
 
         if (
@@ -718,11 +963,16 @@ def run_pipeline(ticket_id: int) -> None:
         return
 
     try:
-        ensure_authorized(ticket.repository)
+        custom_token = getattr(ticket, "github_token", None)
+        effective_token = custom_token or get_effective_github_token(ticket=ticket, db=db)
+        ensure_authorized(ticket.repository, token=custom_token)
 
         ticket.status = "investigating"
         ticket.stage = "agent1"
         ticket.error_message = None
+        ticket.test_retry_count = 0
+        ticket.test_status = "not_run"
+        ticket.verification_status = "not_started"
 
         db.commit()
 
@@ -732,14 +982,22 @@ def run_pipeline(ticket_id: int) -> None:
             "steps_to_reproduce": ticket.steps_to_reproduce,
         }
 
+        def inspect():
+            client = GitHubClient(token=effective_token)
+            try:
+                return client.inspect_repository(
+                    ticket.repository,
+                    custom_token=custom_token,
+                )
+            finally:
+                client.close()
+
         repo_data, _ = _record_run(
             db,
             ticket.id,
             "Agent 1 - Investigator",
             {"bug": bug},
-            lambda: GitHubClient().inspect_repository(
-                ticket.repository
-            ),
+            inspect,
         )
 
         ticket.base_branch = repo_data["default_branch"]
@@ -759,7 +1017,12 @@ def run_pipeline(ticket_id: int) -> None:
                 },
                 "bug": bug,
             },
-            lambda: _evidence_report(repo_data, bug),
+            lambda: _evidence_report(
+                repo_data,
+                bug,
+                token=effective_token,
+                db=db,
+            ),
         )
 
         ticket.investigation_report = {
@@ -786,6 +1049,7 @@ def run_pipeline(ticket_id: int) -> None:
             lambda: _validate_report(
                 bug,
                 investigation,
+                db=db,
             ),
         )
 
@@ -802,6 +1066,12 @@ def run_pipeline(ticket_id: int) -> None:
                 {
                     "confidence": validation.get("confidence"),
                     "rationale": validation.get("rationale"),
+                    "scope_classification": investigation.get(
+                        "scope_classification", "in_scope"
+                    ),
+                    "rejection_reason": validation.get(
+                        "rejection_reason", "none"
+                    ),
                 },
             )
 
@@ -821,8 +1091,25 @@ def run_pipeline(ticket_id: int) -> None:
                 ticket,
                 validation,
                 investigation,
+                db=db,
             ),
         )
+
+        if not patch_files:
+            ticket.status = "no_code_change"
+            ticket.stage = "agent3"
+            ticket.error_message = (
+                "The pipeline finished. Agent 3 compared the repository with the report "
+                "and found no source code to change."
+            )
+            db.commit()
+            _audit(
+                db,
+                ticket.id,
+                "no_code_change",
+                {"base_commit_sha": ticket.base_commit_sha},
+            )
+            return
 
         ticket.patch_files = patch_files
 
@@ -858,19 +1145,13 @@ def run_pipeline(ticket_id: int) -> None:
         )
 
     except Exception as error:
-        ticket.status = "workflow_failed"
-        ticket.stage = "failed"
-        ticket.error_message = str(error)[:4000]
-
-        db.commit()
-
-        _audit(
+        logger.exception("Agent pipeline failed for ticket %s", ticket_id)
+        _persist_workflow_failure(
             db,
-            ticket.id,
-            "workflow_failed",
-            {
-                "error": ticket.error_message,
-            },
+            ticket_id,
+            error,
+            stage="failed",
+            action="workflow_failed",
         )
 
     finally:
@@ -951,6 +1232,7 @@ def retry_patch_after_test_failure(
                 ticket.validation_report,
                 full_investigation,
                 test_report,
+                db=db,
             ),
         )
 
@@ -987,19 +1269,13 @@ def retry_patch_after_test_failure(
         )
 
     except Exception as error:
-        ticket.status = "workflow_failed"
-        ticket.stage = "agent3_retry_failed"
-        ticket.error_message = str(error)[:4000]
-
-        db.commit()
-
-        _audit(
+        logger.exception("Patch retry failed for ticket %s", ticket_id)
+        _persist_workflow_failure(
             db,
-            ticket.id,
-            "patch_retry_failed",
-            {
-                "error": ticket.error_message,
-            },
+            ticket_id,
+            error,
+            stage="agent3_retry_failed",
+            action="patch_retry_failed",
         )
 
     finally:

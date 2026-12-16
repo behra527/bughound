@@ -1,12 +1,17 @@
 
 import json
 import logging
+import re
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from app.core.config import settings
+from app.services.system_settings import read_system_setting
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
 
 
 logger = logging.getLogger(__name__)
@@ -31,6 +36,73 @@ RETRYABLE_STATUS_CODES = {
 
 class OpenRouterError(RuntimeError):
     """Raised when an OpenRouter request or response fails."""
+
+
+def get_effective_openrouter_key(db: "Session | None" = None) -> str:
+    """
+    Return the OpenRouter API key with the following priority:
+    1. DB SystemSetting key='openrouter_api_key'
+    2. .env OPENROUTER_API_KEY (settings.openrouter_api_key)
+    """
+    stored = read_system_setting("openrouter_api_key", db)
+    if stored:
+        return stored
+    return settings.openrouter_api_key or ""
+
+
+def get_effective_openrouter_model(db: "Session | None" = None) -> str:
+    """
+    Return the OpenRouter model with the following priority:
+    1. DB SystemSetting key='openrouter_model'
+    2. .env OPENROUTER_MODEL (settings.openrouter_model)
+    """
+    stored = read_system_setting("openrouter_model", db)
+    if stored:
+        return stored
+    return settings.openrouter_model or ""
+
+
+def _message_text(content: Any) -> str:
+    """Normalize provider message content to text."""
+
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                text = item.get("text") or item.get("content") or ""
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    return ""
+
+
+def _parse_json_object(content: str) -> dict[str, Any]:
+    """Parse a JSON object, including fenced or wrapped model output."""
+
+    text = content.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s*```$", "", text)
+
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start < 0 or end <= start:
+            raise OpenRouterError("Model response was not a JSON object")
+        try:
+            result = json.loads(text[start : end + 1])
+        except json.JSONDecodeError as error:
+            raise OpenRouterError("Model response was not a JSON object") from error
+
+    if not isinstance(result, dict):
+        raise OpenRouterError("Expected a JSON object from the model")
+    return result
 
 
 def _get_retry_delay(response: httpx.Response, attempt: int) -> float:
@@ -120,32 +192,39 @@ def ask_json(
     user_payload: dict[str, Any],
     *,
     max_tokens: int = 5000,
+    db: "Session | None" = None,
 ) -> dict[str, Any]:
     """
     Request a structured JSON response from OpenRouter.
 
     Uses bounded retries for transient connection and HTTP errors.
     Validates the basic response structure and JSON object type.
+
+    Pass ``db`` to allow dynamic API key / model override from the DB
+    (Admin Settings), falling back to .env values if no DB record exists.
     """
 
-    if not settings.openrouter_api_key:
+    api_key = get_effective_openrouter_key(db)
+    model = get_effective_openrouter_model(db)
+
+    if not api_key:
         raise OpenRouterError("OPENROUTER_API_KEY is not configured")
 
-    if not settings.openrouter_model:
+    if not model:
         raise OpenRouterError("OPENROUTER_MODEL is not configured")
 
     if max_tokens <= 0:
         raise OpenRouterError("max_tokens must be greater than zero")
 
     headers = {
-        "Authorization": f"Bearer {settings.openrouter_api_key}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
         "HTTP-Referer": settings.public_api_url,
         "X-Title": "BugHound AI",
     }
 
     payload = {
-        "model": settings.openrouter_model,
+        "model": model,
         "temperature": 0.1,
         "max_tokens": max_tokens,
         "response_format": {"type": "json_object"},
@@ -165,7 +244,15 @@ def ask_json(
     }
 
     try:
-        response = _request_completion(payload, headers)
+        try:
+            response = _request_completion(payload, headers)
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code == 400 and "response_format" in payload:
+                logger.warning("OpenRouter rejected response_format; retrying without it")
+                reduced = {key: value for key, value in payload.items() if key != "response_format"}
+                response = _request_completion(reduced, headers)
+            else:
+                raise
         response_data = response.json()
 
         if not isinstance(response_data, dict):
@@ -199,21 +286,14 @@ def ask_json(
                 "OpenRouter response contains no valid message"
             )
 
-        content = message.get("content")
+        content = _message_text(message.get("content"))
 
-        if not isinstance(content, str) or not content.strip():
+        if not content.strip():
             raise OpenRouterError(
                 "OpenRouter returned empty or non-text content"
             )
 
-        result = json.loads(content)
-
-        if not isinstance(result, dict):
-            raise OpenRouterError(
-                "Expected a JSON object from the model"
-            )
-
-        return result
+        return _parse_json_object(content)
 
     except OpenRouterError:
         raise

@@ -1,10 +1,17 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CheckCircle2, Clock3, Eye, FlaskConical, GitPullRequest, Play, Plus, Search, Ticket, UserPlus, XCircle, Zap } from 'lucide-react'
+import { CheckCircle2, Clock3, Eye, FlaskConical, GitPullRequest, Play, Plus, Ticket, UserPlus, XCircle, Zap } from 'lucide-react'
 import Shell from '../../components/Shell'
 import { StatusBadge } from '../../components/ui'
 import { useApp } from '../../context'
 import { apiRequest } from '../../api'
+
+function donutGradient(total, resolved, inProgress) {
+  if (!total) return 'conic-gradient(#e6e8ee 0 100%)'
+  const resolvedEnd = (resolved / total) * 100
+  const progressEnd = resolvedEnd + (inProgress / total) * 100
+  return `conic-gradient(#15803d 0 ${resolvedEnd}%, #1d4ed8 ${resolvedEnd}% ${progressEnd}%, #b91c1c ${progressEnd}% 100%)`
+}
 
 export default function AdminDashboard() {
   const { tickets, ticketsLoaded } = useApp()
@@ -23,7 +30,7 @@ export default function AdminDashboard() {
   }, [])
 
   return (
-    <Shell title="Admin Dashboard" subtitle="Monitor bug tickets, AI agents, approvals, and GitHub updates across all customers.">
+    <Shell title="Overview" subtitle="Open tickets, agent runs, and pull requests.">
       <div className="grid-4">
         {[
           [Ticket, 'purple', total, 'Total Tickets'],
@@ -40,7 +47,7 @@ export default function AdminDashboard() {
 
       <div className="split" style={{ marginTop: 14 }}>
         <div className="card">
-          <div className="card-head"><h3><Zap size={16} color="#7c3aed" /> AI Agent Executions (Live)</h3><button className="linkish" onClick={() => navigate('/admin/agents')}>View All Executions →</button></div>
+          <div className="card-head"><h3>Live runs</h3><button className="linkish" onClick={() => navigate('/admin/agents')}>All runs</button></div>
           <table>
             <thead><tr><th>Ticket</th><th>Repository</th><th>Current Stage</th><th>Progress</th></tr></thead>
             <tbody>
@@ -57,13 +64,13 @@ export default function AdminDashboard() {
           </table>
         </div>
         <div className="card">
-          <h3>Ticket Status Overview</h3>
+          <h3>Status</h3>
           <div className="donut-wrap">
-            <div className="donut"><span>{total}<small>Tickets</small></span></div>
+            <div className="donut" style={{ background: donutGradient(total, resolved, inProgress) }}><span>{total}<small>Tickets</small></span></div>
             <div className="legend">
-              <div><i className="sw" style={{ background: '#22c55e' }} /> Resolved {resolved}</div>
-              <div><i className="sw" style={{ background: '#8b5cf6' }} /> In progress {inProgress}</div>
-              <div><i className="sw" style={{ background: '#ef4444' }} /> Rejected {rejected}</div>
+              <div><i className="sw" style={{ background: '#15803d' }} /> Resolved {resolved}</div>
+              <div><i className="sw" style={{ background: '#1d4ed8' }} /> In progress {inProgress}</div>
+              <div><i className="sw" style={{ background: '#b91c1c' }} /> Rejected {rejected}</div>
             </div>
           </div>
         </div>
@@ -71,7 +78,7 @@ export default function AdminDashboard() {
 
       <div className="split" style={{ marginTop: 14 }}>
         <div className="card">
-          <div className="card-head"><h3>Recent Tickets</h3><button className="linkish" onClick={() => navigate('/admin/tickets')}>View All Tickets →</button></div>
+          <div className="card-head"><h3>Recent tickets</h3><button className="linkish" onClick={() => navigate('/admin/tickets')}>All tickets</button></div>
           <table>
             <thead><tr><th>Ticket ID</th><th>Title</th><th>Customer</th><th>Repository</th><th>Status</th><th>Updated At</th><th>Action</th></tr></thead>
             <tbody>
@@ -89,16 +96,16 @@ export default function AdminDashboard() {
         </div>
         <div className="side-stack">
           <div className="card">
-            <h3><Zap size={16} color="#7c3aed" /> Quick Actions</h3>
+            <h3>Shortcuts</h3>
             <div className="two-col">
-              <button className="btn btn-ghost" onClick={() => navigate('/admin/customers')}><UserPlus size={14} /> Add Customer</button>
-              <button className="btn btn-ghost" onClick={() => navigate('/admin/tickets')}><Plus size={14} /> View Tickets</button>
-              <button className="btn btn-ghost" onClick={() => navigate('/admin/agents')}><Play size={14} /> View Agent Runs</button>
-              <button className="btn btn-ghost" onClick={() => navigate('/admin/github')}><GitPullRequest size={14} /> View GitHub Updates</button>
+              <button className="btn btn-ghost" onClick={() => navigate('/admin/customers')}><UserPlus size={14} /> Add customer</button>
+              <button className="btn btn-ghost" onClick={() => navigate('/admin/tickets')}><Plus size={14} /> Tickets</button>
+              <button className="btn btn-ghost" onClick={() => navigate('/admin/agents')}><Play size={14} /> Agent runs</button>
+              <button className="btn btn-ghost" onClick={() => navigate('/admin/github')}><GitPullRequest size={14} /> Pull requests</button>
             </div>
           </div>
           <div className="card">
-            <div className="card-head"><h3>Recent Activity</h3><button className="linkish" onClick={() => navigate('/admin/reports')}>View All →</button></div>
+            <div className="card-head"><h3>Activity</h3><button className="linkish" onClick={() => navigate('/admin/reports')}>Full log</button></div>
             <div className="timeline">
               {activities.slice(0, 6).map((item) => (
                 <div className="tl" key={item.id}>
@@ -113,11 +120,11 @@ export default function AdminDashboard() {
       </div>
 
       <div className="card" style={{ marginTop: 14 }}>
-        <h3>System Overview</h3>
+        <h3>Workspace</h3>
         <div className="grid-3">
-          <div className="stat purple"><div className="ico"><Zap size={16} /></div><div><b>4</b><span>AI Agents<br />Investigator, Validator, Patch Generator, Testing</span></div></div>
-          <div className="stat" style={{ background: '#eef6ff' }}><div className="ico"><GitPullRequest size={16} /></div><div><b>{prsCreated}</b><span>Pull Requests Created</span></div></div>
-          <div className="stat green"><div className="ico"><FlaskConical size={16} /></div><div><b>{testsRun}</b><span>Tickets with a CI test result</span></div></div>
+          <div className="stat purple"><div className="ico"><Zap size={16} /></div><div><b>4</b><span>Agents in the pipeline</span></div></div>
+          <div className="stat blue"><div className="ico"><GitPullRequest size={16} /></div><div><b>{prsCreated}</b><span>Pull requests opened</span></div></div>
+          <div className="stat green"><div className="ico"><FlaskConical size={16} /></div><div><b>{testsRun}</b><span>Tickets with a CI result</span></div></div>
         </div>
       </div>
     </Shell>

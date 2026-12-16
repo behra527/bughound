@@ -41,7 +41,24 @@ class TicketCreate(BaseModel):
 
 
 class RepositoryConnect(BaseModel):
-    repository_url: str = Field(min_length=20, max_length=500)
+    repository_url: str = Field(min_length=15, max_length=500)
+    github_token: str | None = Field(default=None, max_length=500)
+
+
+class GitHubTokenUpdate(BaseModel):
+    token: str = Field(min_length=10, max_length=500)
+
+
+class OpenRouterKeyUpdate(BaseModel):
+    api_key: str = Field(min_length=10, max_length=500)
+    model: str | None = Field(default=None, max_length=200)
+
+
+class SystemSettingView(BaseModel):
+    key: str
+    configured: bool
+    masked_value: str
+    updated_at: datetime | None = None
 
 
 class CustomerCreate(BaseModel):

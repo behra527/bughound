@@ -7,10 +7,13 @@ from sqlalchemy import select
 
 from app.core.config import settings
 from app.db import get_session_factory
-from app.models import AgentRun, Ticket
+from app.models import AgentRun, AuditLog, Ticket
+from app.services.github import get_effective_github_token
 from app.services.github_actions import (
+    GitHubActionsArtifactNotReadyError,
     GitHubActionsClient,
     GitHubActionsError,
+    GitHubActionsTransientError,
     parse_result_artifact,
 )
 from app.services.workflow import (
@@ -55,6 +58,18 @@ def _active_actions_runs() -> list[dict]:
 
         for row in rows:
             output = row.output_data or {}
+
+            next_retry_at = output.get("next_retry_at")
+            if next_retry_at:
+                try:
+                    retry_at = datetime.fromisoformat(next_retry_at)
+                    if _utc_now() < _as_utc(retry_at):
+                        continue
+                except (TypeError, ValueError):
+                    logger.warning(
+                        "Invalid retry timestamp for AgentRun %s; polling it now",
+                        row.id,
+                    )
 
             if (
                 output.get("accepted") is not True
@@ -129,6 +144,115 @@ def _block_execution(candidate: dict, reason: str) -> None:
             ticket.error_message = reason[:4000]
 
         db.commit()
+
+
+def _schedule_transient_retry(
+    candidate: dict,
+    error: GitHubActionsTransientError,
+) -> None:
+    """Persist a bounded retry schedule for temporary GitHub failures."""
+
+    max_attempts = 8
+    artifact_grace_seconds = 180
+    base_delay_seconds = 5
+    max_delay_seconds = 120
+
+    factory = get_session_factory()
+    should_block = False
+    block_reason = str(error)[:4000]
+
+    with factory() as db:
+        run = db.scalar(
+            select(AgentRun)
+            .where(
+                AgentRun.id == candidate["agent_run_id"],
+                AgentRun.status == "running",
+            )
+            .with_for_update()
+        )
+
+        if run is None:
+            return
+
+        output = dict(run.output_data or {})
+        now = _utc_now()
+
+        try:
+            previous_retry_count = max(0, int(output.get("retry_count", 0)))
+        except (TypeError, ValueError):
+            previous_retry_count = 0
+
+        retry_count = previous_retry_count + 1
+        output["retry_count"] = retry_count
+        output["last_retry_error"] = block_reason
+        output["last_retry_at"] = now.isoformat()
+
+        if isinstance(error, GitHubActionsArtifactNotReadyError):
+            wait_started = output.get("artifact_wait_started_at")
+
+            if not wait_started:
+                wait_started = now.isoformat()
+                output["artifact_wait_started_at"] = wait_started
+
+            try:
+                wait_age = (
+                    now - _as_utc(datetime.fromisoformat(wait_started))
+                ).total_seconds()
+            except (TypeError, ValueError):
+                wait_age = artifact_grace_seconds + 1
+
+            if wait_age >= artifact_grace_seconds:
+                should_block = True
+                block_reason = (
+                    "Result artifact was not published within the "
+                    f"{artifact_grace_seconds}-second grace period."
+                )
+
+        if retry_count > max_attempts:
+            should_block = True
+            block_reason = (
+                f"GitHub Actions retry limit ({max_attempts}) exhausted: "
+                f"{block_reason}"
+            )
+
+        if should_block:
+            db.commit()
+        else:
+            exponential_delay = min(
+                base_delay_seconds * (2 ** (retry_count - 1)),
+                max_delay_seconds,
+            )
+            requested_delay = error.retry_after_seconds
+
+            delay = (
+                min(max(requested_delay, 1), 300)
+                if requested_delay is not None
+                else exponential_delay
+            )
+
+            output["next_retry_at"] = (
+                now + timedelta(seconds=delay)
+            ).isoformat()
+
+            run.output_data = output
+            db.commit()
+
+            logger.warning(
+                "Scheduled retry %s/%s for ticket %s in %ss: %s",
+                retry_count,
+                max_attempts,
+                candidate["ticket_id"],
+                delay,
+                block_reason,
+            )
+
+    if should_block:
+        _block_execution(candidate, block_reason)
+        logger.error(
+            "Retry exhausted; blocked ticket %s: %s",
+            candidate["ticket_id"],
+            block_reason,
+        )
 
 
 def _failure_result(
@@ -295,6 +419,15 @@ def _process_actions_run(
             workflow_run_id,
         )
 
+    except GitHubActionsTransientError as error:
+        logger.warning(
+            "Temporary GitHub Actions failure for ticket %s, run %s: %s",
+            ticket_id,
+            workflow_run_id,
+            error,
+        )
+        _schedule_transient_retry(candidate, error)
+
     except (GitHubActionsError, ValueError, KeyError) as error:
         logger.exception(
             "GitHub Actions result could not be verified for ticket %s, run %s",
@@ -314,7 +447,12 @@ def _process_actions_run(
 def poll_actions_runs() -> None:
     """Poll all accepted GitHub Actions runs without holding DB locks."""
 
-    if not settings.github_actions_configured:
+    if not (
+        settings.bughound_actions_repository.strip()
+        and settings.bughound_actions_workflow.strip()
+        and settings.bughound_actions_ref.strip()
+        and get_effective_github_token()
+    ):
         return
 
     try:
@@ -332,6 +470,120 @@ def poll_actions_runs() -> None:
                 candidate["ticket_id"],
                 candidate["workflow_run_id"],
             )
+
+
+def recover_stale_worker_claims() -> int:
+    """Requeue tickets abandoned before pipeline execution began."""
+
+    factory = get_session_factory()
+    cutoff = _utc_now() - timedelta(minutes=2)
+    recovered = 0
+
+    with factory() as db:
+        tickets = db.scalars(
+            select(Ticket)
+            .where(
+                Ticket.status == "queued_worker",
+                Ticket.updated_at < cutoff,
+            )
+            .order_by(Ticket.updated_at)
+            .with_for_update(skip_locked=True)
+        ).all()
+
+        for ticket in tickets:
+            ticket.status = "queued"
+            ticket.stage = "queued"
+            ticket.error_message = (
+                "Recovered stale worker claim after worker interruption."
+            )
+            recovered += 1
+
+        if recovered:
+            db.commit()
+            logger.warning("Recovered %s stale worker claims", recovered)
+
+    return recovered
+
+
+
+def recover_interrupted_pipelines() -> int:
+    """Fail abandoned Agent 1-3 executions without automatically rerunning them."""
+
+    factory = get_session_factory()
+    cutoff = _utc_now() - timedelta(minutes=30)
+    recovered = 0
+
+    active_statuses = ("investigating", "validating", "patching")
+
+    with factory() as db:
+        tickets = db.scalars(
+            select(Ticket)
+            .where(
+                Ticket.status.in_(active_statuses),
+                Ticket.updated_at < cutoff,
+            )
+            .order_by(Ticket.updated_at)
+            .with_for_update(skip_locked=True)
+        ).all()
+
+        for ticket in tickets:
+            running_runs = db.scalars(
+                select(AgentRun)
+                .where(
+                    AgentRun.ticket_id == ticket.id,
+                    AgentRun.status == "running",
+                    AgentRun.agent_name != "Agent 4 - Testing",
+                )
+                .with_for_update()
+            ).all()
+
+            # A recent execution may still be legitimately running.
+            recent_run = any(
+                _as_utc(run.started_at or run.created_at) >= cutoff
+                for run in running_runs
+            )
+            if recent_run:
+                continue
+
+            now = _utc_now()
+            reason = (
+                "Pipeline interrupted: Agent 1-3 execution exceeded "
+                "the 30-minute recovery threshold. Manual review required; "
+                "automatic rerun was intentionally prevented."
+            )
+
+            for run in running_runs:
+                run.status = "failed"
+                run.error_message = reason
+                run.completed_at = now
+
+            ticket.status = "workflow_failed"
+            ticket.stage = "failed"
+            ticket.error_message = reason
+
+            db.add(
+                AuditLog(
+                    actor_id=None,
+                    ticket_id=ticket.id,
+                    action="workflow_interrupted",
+                    details={
+                        "recovery": "stale_agent_execution",
+                        "threshold_minutes": 30,
+                        "agent_runs": [run.id for run in running_runs],
+                        "automatic_retry": False,
+                    },
+                )
+            )
+            recovered += 1
+
+        if recovered:
+            db.commit()
+            logger.warning(
+                "Marked %s interrupted pipelines as failed",
+                recovered,
+            )
+
+    return recovered
 
 
 def claim_next_ticket() -> int | None:
@@ -352,6 +604,8 @@ def claim_next_ticket() -> int | None:
             return None
 
         ticket = db.get(Ticket, ticket_id)
+        if ticket is None:
+            return None
         ticket.status = "queued_worker"
         ticket.stage = "worker"
         db.commit()
@@ -368,6 +622,8 @@ def main() -> None:
 
     while True:
         poll_actions_runs()
+        recover_stale_worker_claims()
+        recover_interrupted_pipelines()
 
         ticket_id = claim_next_ticket()
 

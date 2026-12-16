@@ -2,7 +2,7 @@ from collections.abc import Generator
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -16,6 +16,13 @@ from app.security import hash_password
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+
+    @event.listens_for(engine, "connect")
+    def _enable_sqlite_foreign_keys(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     monkeypatch.setattr(settings, "jwt_secret", "test-signing-secret-that-is-over-32-characters")
@@ -113,3 +120,75 @@ def test_profile_and_password_updates_are_persisted(client: TestClient) -> None:
     assert changed.status_code == 204
     assert client.post("/api/auth/login", json={"email": "customer@example.com", "password": "correct-customer-password"}).status_code == 401
     assert client.post("/api/auth/login", json={"email": "customer@example.com", "password": "a-new-strong-password"}).status_code == 200
+
+
+def test_admin_settings_github_token_and_custom_token_connect(client: TestClient) -> None:
+    admin_token = get_token(client, "admin@example.com", "correct-admin-password")
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+    customer_token = get_token(client, "customer@example.com", "correct-customer-password")
+    customer_headers = {"Authorization": f"Bearer {customer_token}"}
+
+    # Non-admin cannot update github token
+    denied = client.post("/api/admin/settings/github-token", json={"token": "ghp_1234567890abcdef"}, headers=customer_headers)
+    assert denied.status_code == 403
+
+    # Admin updates github token in settings
+    saved = client.post("/api/admin/settings/github-token", json={"token": "ghp_1234567890abcdef"}, headers=admin_headers)
+    assert saved.status_code == 200
+    assert saved.json()["configured"] is True
+    assert "ghp_" in saved.json()["masked_value"]
+
+    # Integration status reflects the updated token
+    integrations = client.get("/api/admin/integrations", headers=admin_headers)
+    assert integrations.status_code == 200
+    assert integrations.json()["github_write_configured"] is True
+    assert "ghp_" in integrations.json()["github_token_masked"]
+
+    # Customer creates a ticket
+    created = client.post(
+        "/api/tickets",
+        json={"title": "Custom token ticket", "description": "Testing custom token.", "steps_to_reproduce": "Step 1"},
+        headers=customer_headers,
+    )
+    assert created.status_code == 202
+    ticket_id = created.json()["id"]
+
+    # Admin connects a repository not in the allowlist using a custom token -> accepted!
+    custom_repo_payload = {
+        "repository_url": "https://github.com/customowner/customrepo",
+        "github_token": "ghp_specific_customer_token_12345",
+    }
+    connected = client.post(
+        f"/api/admin/tickets/{ticket_id}/repository",
+        json=custom_repo_payload,
+        headers=admin_headers,
+    )
+    assert connected.status_code == 200
+    assert connected.json()["status"] == "queued"
+    assert connected.json()["repository"] == "customowner/customrepo"
+
+
+def test_admin_can_delete_a_ticket_that_already_has_an_audit_log(client: TestClient) -> None:
+    customer_token = get_token(client, "customer@example.com", "correct-customer-password")
+    created = client.post(
+        "/api/tickets",
+        json={
+            "title": "Delete me safely",
+            "description": "This ticket has an audit row and must still delete.",
+            "steps_to_reproduce": "Create the ticket, then delete it.",
+        },
+        headers={"Authorization": f"Bearer {customer_token}"},
+    )
+    assert created.status_code == 202
+    ticket_id = created.json()["id"]
+    admin_token = get_token(client, "admin@example.com", "correct-admin-password")
+    deleted = client.delete(
+        f"/api/admin/tickets/{ticket_id}",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert deleted.status_code == 204
+    missing = client.get(
+        f"/api/tickets/{ticket_id}",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert missing.status_code == 404

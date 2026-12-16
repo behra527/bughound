@@ -7,7 +7,8 @@ import { useApp } from '../../context'
 export default function PatchApproval() {
   const { tickets, ticketsLoaded, approveTicket, rejectTicket, notify } = useApp()
   const [selectedTicket, setSelectedTicket] = useState(null)
-  const ticket = selectedTicket || tickets.find((item) => item.backend_status === 'awaiting_approval')
+  const canDecide = (item) => item?.backend_status === 'awaiting_approval' || item?.backend_status === 'github_blocked'
+  const ticket = selectedTicket || tickets.find((item) => canDecide(item))
   const [tab, setTab] = useState('Patch Approval')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -37,8 +38,8 @@ export default function PatchApproval() {
   }
 
   if (!ticket) {
-    return <Shell title="Patch Approval & GitHub Update" subtitle="Review only patches with a real passing CI result.">
-      <div className="card"><h3>{ticketsLoaded ? 'No ticket is awaiting approval' : 'Loading tickets…'}</h3><p className="hint">Tickets appear here only after the external test runner reports a successful execution.</p></div>
+    return <Shell title="Pull requests" subtitle="Only patches with a passing CI result show up here.">
+      <div className="card"><h3>{ticketsLoaded ? 'Nothing waiting for approval' : 'Loading tickets…'}</h3><p className="hint">A ticket lands here after the test runner reports a pass.</p></div>
     </Shell>
   }
 
@@ -46,7 +47,7 @@ export default function PatchApproval() {
   const test = ticket.test_report
 
   return (
-    <Shell title="Patch Approval & GitHub Update" subtitle="Review the generated patch and actual CI evidence before authorizing a pull request.">
+    <Shell title="Pull requests" subtitle="Read the diff and the CI result before you open a pull request.">
       <TicketBanner ticket={ticket} extra={<StatusBadge status={ticket.status} />} />
       <div className="tabs">
         {['Patch Approval', 'GitHub Update', 'PR Details', 'Execution Logs', 'Final Verification'].map((name) => (
@@ -94,7 +95,7 @@ export default function PatchApproval() {
         </div>
         <div className="card">
           <h3>Approval Actions</h3>
-          <button className="btn btn-primary btn-block" onClick={approve} disabled={busy || ticket.backend_status !== 'awaiting_approval'}>Approve & Create GitHub PR</button>
+          <button className="btn btn-primary btn-block" onClick={approve} disabled={busy || !canDecide(ticket)}>{ticket.backend_status === 'github_blocked' ? 'Retry GitHub PR' : 'Approve & Create GitHub PR'}</button>
           <button className="btn btn-danger btn-block" style={{ marginTop: 8 }} onClick={reject} disabled={busy || ticket.backend_status !== 'awaiting_approval'}>Reject Patch</button>
           {error && <p role="alert" className="hint" style={{ color: '#dc2626' }}>{error}</p>}
           {ticket.error_message && <p className="hint" role="status">{ticket.error_message}</p>}

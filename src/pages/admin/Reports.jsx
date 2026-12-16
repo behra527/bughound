@@ -17,7 +17,7 @@ export default function Reports() {
   ]
   const statuses = ['Investigating', 'In Progress', 'Ready for Approval', 'Resolved', 'Rejected']
   return (
-    <Shell title="Reports & Analytics" subtitle="Counts and activity are derived from persisted tickets and audit events.">
+    <Shell title="Reports" subtitle="Counts from saved tickets, plus the audit log.">
       <div className="grid-4">
         {metrics.map(([value, label]) => (
           <div className="stat purple" key={label}><div><b>{value}</b><span>{label}</span></div></div>
@@ -25,7 +25,7 @@ export default function Reports() {
       </div>
       <div className="two-col" style={{ marginTop: 14 }}>
         <div className="card">
-          <h3>Tickets by current status</h3>
+          <h3>By status</h3>
           {statuses.map((status) => {
             const count = tickets.filter((ticket) => ticket.status === status).length
             const width = tickets.length ? `${count / tickets.length * 100}%` : '0%'
@@ -33,7 +33,7 @@ export default function Reports() {
           })}
         </div>
         <div className="card">
-          <h3>Recent audit activity</h3>
+          <h3>Audit log</h3>
           {activities.slice(0, 10).map((item) => <p key={item.id}><b>{item.action.replaceAll('_', ' ')}</b><br /><span className="hint">Ticket {item.ticket_id ?? 'system'} · {item.created_at}</span></p>)}
           {!activities.length && <p className="hint">No audit events have been recorded.</p>}
         </div>

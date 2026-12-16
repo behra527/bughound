@@ -1,3 +1,4 @@
+from app.services.github import get_effective_github_token
 
 import hashlib
 from urllib.parse import urlsplit
@@ -20,14 +21,35 @@ ALLOWED_DOWNLOAD_SUFFIXES = (
 
 
 class GitHubActionsError(RuntimeError):
-    """Raised when GitHub Actions data cannot be trusted or retrieved."""
+    """Permanent GitHub Actions validation or configuration failure."""
+
+
+class GitHubActionsTransientError(GitHubActionsError):
+    """Temporary GitHub Actions API or network failure."""
+
+    def __init__(
+        self,
+        message: str,
+        retry_after_seconds: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+
+
+class GitHubActionsArtifactNotReadyError(GitHubActionsTransientError):
+    """Workflow completed but its result artifact is not published yet."""
 
 
 class GitHubActionsClient:
     """Read and verify GitHub Actions workflow executions and artifacts."""
 
-    def __init__(self) -> None:
-        if not settings.github_actions_configured:
+    def __init__(self, token: str | None = None) -> None:
+        effective_token = (
+            token
+            or get_effective_github_token()
+            or settings.github_actions_token
+        ).strip()
+        if not effective_token:
             raise GitHubActionsError(
                 "GitHub Actions credentials are not configured"
             )
@@ -38,7 +60,7 @@ class GitHubActionsClient:
 
         self.headers = {
             "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {settings.github_actions_token}",
+            "Authorization": f"Bearer {effective_token}",
             "X-GitHub-Api-Version": API_VERSION,
         }
 
@@ -53,9 +75,39 @@ class GitHubActionsClient:
             response.raise_for_status()
             result = response.json()
 
+        except httpx.HTTPStatusError as error:
+            status = error.response.status_code
+            retry_after = error.response.headers.get("Retry-After")
+
+            retryable = status in (408, 425, 429) or 500 <= status <= 599
+
+            if retryable:
+                try:
+                    retry_after_seconds = (
+                        max(0.0, float(retry_after))
+                        if retry_after is not None
+                        else None
+                    )
+                except ValueError:
+                    retry_after_seconds = None
+
+                raise GitHubActionsTransientError(
+                    f"GitHub Actions API temporarily unavailable (HTTP {status})",
+                    retry_after_seconds=retry_after_seconds,
+                ) from None
+
+            raise GitHubActionsError(
+                f"GitHub Actions API rejected the request (HTTP {status})"
+            ) from None
+
+        except httpx.TransportError:
+            raise GitHubActionsTransientError(
+                "GitHub Actions API network request failed"
+            ) from None
+
         except (httpx.HTTPError, ValueError):
             raise GitHubActionsError(
-                "GitHub Actions API request failed"
+                "GitHub Actions API returned an invalid response"
             ) from None
 
         if not isinstance(result, dict):
@@ -103,7 +155,8 @@ class GitHubActionsClient:
                 "Workflow run was not manually dispatched"
             )
 
-        if run.get("ref") != expected_ref:
+        actual_ref = run.get("ref") or (f"refs/heads/{run.get('head_branch')}" if run.get("head_branch") else None)
+        if actual_ref != expected_ref and run.get("head_branch") != self.ref:
             raise GitHubActionsError(
                 "Workflow run ref does not match"
             )
@@ -145,9 +198,14 @@ class GitHubActionsClient:
             if item.get("name") == RESULT_ARTIFACT_NAME
         ]
 
-        if len(matches) != 1:
+        if not matches:
+            raise GitHubActionsArtifactNotReadyError(
+                "BugHound result artifact is not published yet"
+            )
+
+        if len(matches) > 1:
             raise GitHubActionsError(
-                "Expected exactly one BugHound result artifact"
+                "Multiple BugHound result artifacts found; refusing ambiguous result"
             )
 
         artifact = matches[0]
@@ -231,8 +289,22 @@ class GitHubActionsClient:
                 )
 
                 if response.status_code != 302:
+                    status = response.status_code
+                    retry_after = response.headers.get("Retry-After")
+
+                    if status in (408, 425, 429) or 500 <= status <= 599:
+                        try:
+                            delay = max(0.0, float(retry_after)) if retry_after else None
+                        except ValueError:
+                            delay = None
+
+                        raise GitHubActionsTransientError(
+                            f"Artifact download temporarily unavailable (HTTP {status})",
+                            retry_after_seconds=delay,
+                        )
+
                     raise GitHubActionsError(
-                        "GitHub did not return an artifact download redirect"
+                        f"GitHub did not return an artifact download redirect (HTTP {status})"
                     )
 
                 download_url = response.headers.get("Location")
@@ -269,6 +341,28 @@ class GitHubActionsClient:
 
         except GitHubActionsError:
             raise
+        except httpx.HTTPStatusError as error:
+            status = error.response.status_code
+            retry_after = error.response.headers.get("Retry-After")
+
+            if status in (408, 425, 429) or 500 <= status <= 599:
+                try:
+                    delay = max(0.0, float(retry_after)) if retry_after else None
+                except ValueError:
+                    delay = None
+
+                raise GitHubActionsTransientError(
+                    f"Artifact download temporarily unavailable (HTTP {status})",
+                    retry_after_seconds=delay,
+                ) from None
+
+            raise GitHubActionsError(
+                f"Artifact download rejected (HTTP {status})"
+            ) from None
+        except httpx.TransportError:
+            raise GitHubActionsTransientError(
+                "Artifact download network failure"
+            ) from None
         except httpx.HTTPError:
             raise GitHubActionsError(
                 "Artifact download failed"
@@ -383,7 +477,11 @@ def parse_result_artifact(
             ):
                 raise GitHubActionsError("Artifact file is invalid")
 
-            raw = archive.read(entry)
+            with archive.open(entry) as result_file:
+                raw = result_file.read(max_result_bytes + 1)
+
+            if len(raw) > max_result_bytes:
+                raise GitHubActionsError("Artifact JSON exceeds size limit")
 
     except GitHubActionsError:
         raise
@@ -391,9 +489,6 @@ def parse_result_artifact(
         raise GitHubActionsError(
             "Artifact ZIP is invalid or unreadable"
         ) from None
-
-    if len(raw) > max_result_bytes:
-        raise GitHubActionsError("Artifact JSON exceeds size limit")
 
     def reject_duplicate_keys(pairs):
         result = {}

@@ -6,12 +6,12 @@ import { useApp } from '../../context'
 import { apiRequest } from '../../api'
 
 const headings = {
-  investigation: ['Ticket Investigation', 'Investigation report and evidence collected from the authorized repository.'],
-  validation: ['Root Cause Validation', 'Independent validation report, assumptions, and counterevidence.'],
-  patch: ['Patch Diff', 'Original and corrected source files generated for this ticket.'],
-  testing: ['Automated Testing', 'Actual results returned by the configured external CI runner.'],
-  agents: ['Agent Execution', 'Persisted agent run status, inputs, outputs, and errors.'],
-  repository: ['Repository Explorer', 'Repository tree, recent commits, and evidence files at the inspected commit.'],
+  investigation: ['Investigation', 'What the first pass found in the repository.'],
+  validation: ['Cause check', 'Whether that finding holds, and what would disprove it.'],
+  patch: ['Patch', 'The original file next to the proposed change.'],
+  testing: ['Testing', 'What the external runner actually returned.'],
+  agents: ['Agent runs', 'Each step, its output, and any error it stored.'],
+  repository: ['Repository', 'Files and commits from the inspected revision.'],
 }
 
 export default function WorkflowDataView({ view }) {

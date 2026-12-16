@@ -1,4 +1,4 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api').replace(/\/$/, '')
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? '/api' : 'http://127.0.0.1:8000/api')).replace(/\/$/, '')
 const TOKEN_KEY = 'bughound-access-token'
 
 export function getAccessToken() {
@@ -36,9 +36,18 @@ const statusLabels = {
   pending_admin: 'Pending Admin Review',
   investigating: 'In Progress',
   validating: 'In Progress',
+  root_cause_unverified: 'Root Cause Unverified',
   patching: 'In Progress',
   testing: 'In Progress',
+  tests_failed: 'Tests Failed',
+  testing_blocked: 'Testing Blocked',
+  workflow_failed: 'Workflow Failed',
+  no_code_change: 'No Code Change',
+  github_blocked: 'GitHub Blocked',
   awaiting_approval: 'Ready for Approval',
+  verifying: 'Verifying PR',
+  verification_failed: 'Verification Failed',
+  verification_blocked: 'Verification Blocked',
   rejected: 'Rejected',
   resolved: 'Resolved',
 }

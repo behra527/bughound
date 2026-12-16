@@ -18,18 +18,18 @@ export default function ForgotPassword() {
 
   return (
     <AuthLayout art="forgot">
-      <Link to="/login" className="back"><ArrowLeft size={16} /> Back to Login</Link>
+      <Link to="/login" className="back"><ArrowLeft size={16} /> Back to sign in</Link>
       <form className="auth-card" onSubmit={submit}>
-        <div className="center-brand"><Bot /> AI BugFixer</div>
-        <h2>Forgot Password?</h2>
-        <p className="sub">Email-based password recovery is not configured for this deployment.</p>
+        <div className="center-brand"><Bot /> BugHound</div>
+        <h2>Reset access</h2>
+        <p className="sub">Password email is off for this workspace. An administrator has to set a new password.</p>
         <div className="field">
           <label><Mail size={14} /> Email Address</label>
           <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Enter your registered email" />
         </div>
         {error && <p className="hint" style={{ color: '#dc2626' }}>{error}</p>}
-        <button className="btn btn-primary btn-block" type="submit"><Send size={16} /> Check Recovery Availability</button>
-        <div className="info-box"><Info size={16} color="#7c3aed" /> Contact an administrator; do not share your password by email.</div>
+        <button className="btn btn-primary btn-block" type="submit"><Send size={16} /> Continue</button>
+        <div className="info-box"><Info size={16} /> Ask an administrator. Don’t send your password by email.</div>
       </form>
     </AuthLayout>
   )

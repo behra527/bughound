@@ -53,7 +53,7 @@ export default function Profile() {
   }
 
   return (
-    <Shell title="Profile" subtitle="View and manage your account information, and update your password.">
+    <Shell title="Account" subtitle="Name, contact details, and password.">
       <div className="split">
         <div>
           <div className="tabs">
@@ -62,8 +62,8 @@ export default function Profile() {
           </div>
           {tab === 'info' ? (
             <div className="card">
-              <h3><User size={16} /> Profile Information</h3>
-              <p className="hint">Update your personal details and account information.</p>
+              <h3>Profile</h3>
+              <p className="hint">Email is fixed. Ask an admin if it needs to change.</p>
               <div className="two-col">
                 <div className="field"><label>Full Name <span className="req">*</span></label><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
                 <div className="field"><label><Phone size={14} /> Phone Number</label><input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></div>
@@ -73,30 +73,30 @@ export default function Profile() {
                   <label><Mail size={14} /> Email Address <span className="req">*</span></label>
                   <div className="lock-mail"><input value={form.email} readOnly /><Lock size={14} color="#8a849f" /></div>
                 </div>
-                <div className="field"><label><Building2 size={14} /> Organization (Optional)</label><input value={form.org} onChange={(e) => setForm({ ...form, org: e.target.value })} /></div>
+                <div className="field"><label><Building2 size={14} /> Organization</label><input value={form.org} onChange={(e) => setForm({ ...form, org: e.target.value })} /></div>
               </div>
               <div className="field">
-                <label>Bio (Optional)</label>
+                <label>Bio</label>
                 <textarea rows={4} maxLength={300} value={form.bio} onChange={(e) => setForm({ ...form, bio: e.target.value })} />
                 <div className="count">{form.bio.length} / 300</div>
               </div>
               <div className="row-actions">
                 <button className="btn btn-ghost" onClick={() => setForm(profile)}>Cancel</button>
-                <button className="btn btn-primary" onClick={save}><Save size={14} /> Save Changes</button>
+                <button className="btn btn-primary" onClick={save}><Save size={14} /> Save</button>
               </div>
             </div>
           ) : (
             <form className="card" onSubmit={savePw}>
-              <h3><Lock size={16} /> Change Password</h3>
+              <h3>Password</h3>
               <div className="field"><label>Current Password</label><input type="password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} /></div>
               <div className="field"><label>New Password</label><input type="password" minLength={12} value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} /></div>
               <div className="field"><label>Confirm Password</label><input type="password" value={pw.confirm} onChange={(e) => setPw({ ...pw, confirm: e.target.value })} /></div>
-              <button className="btn btn-primary" type="submit">Update Password</button>
+              <button className="btn btn-primary" type="submit">Update password</button>
             </form>
           )}
         </div>
         <div className="side-stack">
-          <div className="card" style={{ background: 'linear-gradient(180deg,#f7f3ff,#fff)' }}>
+          <div className="card">
             <div className="profile-hero">
               <div className="avatar lg">{form.name.slice(0, 1)}<span className="cam"><Camera size={12} /></span></div>
               <div>
@@ -109,7 +109,7 @@ export default function Profile() {
             </div>
           </div>
           <div className="card">
-            <h3>Ticket Statistics</h3>
+            <h3>Your tickets</h3>
             <div className="two-col">
               {[[Ticket, 'purple', counts.total, 'Total Tickets'], [Clock3, 'amber', counts.progress, 'In Progress'], [CheckCircle2, 'green', counts.resolved, 'Resolved'], [XCircle, 'red', counts.rejected, 'Rejected']].map(([Icon, tone, value, label]) => (
                 <div className={`stat ${tone}`} key={label}><div className="ico"><Icon size={16} /></div><div><b>{value}</b><span>{label}</span></div></div>
@@ -117,7 +117,7 @@ export default function Profile() {
             </div>
           </div>
           <div className="card">
-            <h3>Account Information</h3>
+            <h3>Account</h3>
             <div className="kv">
               <span>Account Created</span><b>{profile.created}</b>
               <span>Role</span><span className="badge b-run">Customer</span>

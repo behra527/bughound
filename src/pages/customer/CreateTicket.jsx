@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Check, CheckCircle2, FileText, Zap } from 'lucide-react'
+import { Check, CheckCircle2 } from 'lucide-react'
 import Shell from '../../components/Shell'
 import { useApp } from '../../context'
 
@@ -40,7 +40,7 @@ export default function CreateTicket() {
   }
 
   return (
-    <Shell title="Create Bug Ticket" subtitle="Register the bug report. An administrator connects the authorized repository and starts the investigation.">
+    <Shell title="New ticket" subtitle="Describe the bug. An admin attaches the repository before anything runs.">
       <div className="split wide">
         <div className="card">
           <div className="steps">
@@ -54,7 +54,7 @@ export default function CreateTicket() {
 
           {step === 1 && (
             <>
-              <h3><FileText size={16} /> Bug Details</h3>
+              <h3>Bug details</h3>
               <div className="field">
                 <label>Bug Title <span className="req">*</span></label>
                 <input value={form.title} onChange={set('title')} placeholder="Login fails on valid credentials" />
@@ -72,16 +72,16 @@ export default function CreateTicket() {
               {error && <p className="hint" style={{ color: '#dc2626' }}>{error}</p>}
               <div className="row-actions">
                 <button className="btn btn-ghost" onClick={() => navigate('/customer')}>Cancel</button>
-                <button className="btn btn-primary" onClick={review}>Review Ticket →</button>
+                <button className="btn btn-primary" onClick={review}>Review</button>
               </div>
             </>
           )}
 
           {step === 2 && (
             <>
-              <h3>Review Ticket</h3>
+              <h3>Review</h3>
               <div className="kv">
-                <span>Repository</span><b>An administrator will connect it after ticket review.</b>
+                <span>Repository</span><b>An admin connects this after review.</b>
                 <span>Title</span><b>{form.title}</b>
                 <span>Description</span><b>{form.description}</b>
                 <span>Steps</span><b style={{ whiteSpace: 'pre-wrap' }}>{form.steps}</b>
@@ -98,7 +98,7 @@ export default function CreateTicket() {
             <div style={{ textAlign: 'center', padding: '24px 10px' }}>
               <CheckCircle2 size={48} color="#16a34a" />
               <h3 style={{ justifyContent: 'center' }}>Ticket {created.id} submitted</h3>
-              <p className="hint">Your ticket is waiting for an administrator to connect an authorized repository and start the agents.</p>
+              <p className="hint">Waiting for an admin to attach a repository and start the run.</p>
               <button className="btn btn-primary" onClick={() => navigate(`/customer/tickets/${created.id}`)}>View Ticket</button>
             </div>
           )}
@@ -106,26 +106,26 @@ export default function CreateTicket() {
 
         <div className="side-stack">
           <div className="card">
-            <div className="card-head"><h3>Repository Connection</h3><span className="badge b-progress">Admin managed</span></div>
-            <p className="hint">An administrator connects an authorized public repository after reviewing your ticket.</p>
+            <div className="card-head"><h3>Repository</h3><span className="badge b-progress">Admin</span></div>
+            <p className="hint">You don’t paste a repo URL. An admin attaches a public repository they already trust.</p>
           </div>
           <div className="card">
-            <h3><Zap size={16} color="#7c3aed" /> What Happens Next?</h3>
+            <h3>After you submit</h3>
             <ol className="ol">
               {[
-                ['Connect Repository', 'An administrator connects an authorized public repository and starts the workflow.'],
-                ['Investigate', 'AI Agent 1 analyzes the selected repository and identifies relevant files and potential causes.'],
-                ['Validate', 'AI Agent 2 confirms the root cause with evidence.'],
-                ['Fix', 'AI Agent 3 generates the correct code patch for the issue.'],
-                ['Test', 'AI Agent 4 tests the fix to ensure it works without breaking existing features.'],
+                ['Connect', 'An admin attaches a public repository and starts the run.'],
+                ['Read', 'The first pass looks for files that match the report.'],
+                ['Confirm', 'A second pass checks whether that cause holds up.'],
+                ['Patch', 'A diff is written only after the cause is confirmed.'],
+                ['Test', 'The patch runs in CI. It does not land until an admin approves it.'],
               ].map(([title, text], i) => (
                 <li key={title}><span className="num">{i + 1}</span><div><b>{title}</b><div className="hint">{text}</div></div></li>
               ))}
             </ol>
           </div>
           <div className="card" style={{ background: '#eefbf3' }}>
-            <h3><CheckCircle2 size={16} color="#16a34a" /> Important Notes</h3>
-            {['Provide a clear and descriptive bug report.', 'Include all the steps to reproduce the issue.', 'Add screenshots or log files (if available).', 'The fix will be reviewed by an Admin before updating the GitHub repository.'].map((text) => (
+            <h3>Before you send it</h3>
+            {['Name the screen or action that fails.', 'Write the steps in the order you took them.', 'Paste the error if you have one.', 'An admin reviews the patch before GitHub is touched.'].map((text) => (
               <div className="checkline" key={text}><Check size={16} /> {text}</div>
             ))}
           </div>

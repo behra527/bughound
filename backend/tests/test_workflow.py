@@ -4,6 +4,7 @@ import pytest
 
 import app.services.workflow as workflow
 from app.services.agent_schemas import InvestigationEvidence
+from app.services.openrouter import _parse_json_object
 from app.services.workflow import (
     WorkflowError,
     _generate_patch,
@@ -162,6 +163,40 @@ def test_agent2_rejects_validated_report_without_supporting_evidence(
             {"title": "Login failure"},
             investigation,
         )
+
+
+def test_model_json_wrapped_in_a_fence_is_accepted() -> None:
+    parsed = _parse_json_object('```json\n{"validated": true, "root_cause": "blank title"}\n```')
+    assert parsed["validated"] is True
+    assert parsed["root_cause"] == "blank title"
+
+
+def test_agent2_accepts_string_validation_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    investigation = {
+        "evidence_files": [
+            {"path": "src/auth.py", "content": "def login():\n    return False\n"}
+        ]
+    }
+    monkeypatch.setattr(
+        workflow,
+        "ask_json",
+        lambda *args, **kwargs: {
+            "validated": "true",
+            "root_cause": "Login always returns false.",
+            "confidence": "0.8",
+            "rejection_reason": "none",
+            "supporting_evidence": [
+                {"path": "src/auth.py", "lines": "2", "observation": "The function returns false."}
+            ],
+            "counterevidence": [],
+            "assumptions_to_correct": [],
+            "rationale": "The supplied source matches the report.",
+        },
+    )
+
+    report = _validate_report({"title": "Login failure"}, investigation)
+    assert report["validated"] is True
+    assert report["root_cause"] == "Login always returns false."
 
 
 def test_agent3_blocks_patch_when_root_cause_is_unvalidated() -> None:

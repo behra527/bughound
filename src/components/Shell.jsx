@@ -1,98 +1,175 @@
 import { useState } from 'react'
 import { NavLink, useNavigate } from 'react-router-dom'
 import {
-  BarChart3, Bell, Bot, ChevronDown, Cpu, FlaskConical, FolderGit2, GitPullRequest,
-  Home, LogOut, Menu, Plus, Settings, Ticket, User, Users,
+  BarChart3, Bell, Bot, ChevronDown, Cpu, FlaskConical, FolderGit2,
+  GitPullRequest, Home, LogOut, Menu, Plus, Settings, Ticket,
+  User, Users, X,
 } from 'lucide-react'
 import { useApp } from '../context'
 
 const customerNav = [
-  { to: '/customer', label: 'Dashboard', icon: Home, end: true },
-  { to: '/customer/create', label: 'Create Bug Ticket', icon: Plus },
-  { to: '/customer/tickets', label: 'My Tickets', icon: Ticket },
-  { to: '/customer/profile', label: 'Profile', icon: User },
+  { to: '/customer',         label: 'Home',          icon: Home,  end: true },
+  { to: '/customer/create',  label: 'New ticket',    icon: Plus },
+  { to: '/customer/tickets', label: 'Tickets',       icon: Ticket },
+  { to: '/customer/profile', label: 'Account',       icon: User },
 ]
 
 const adminNav = [
-  { to: '/admin', label: 'Dashboard', icon: Home, end: true },
-  { to: '/admin/tickets', label: 'Tickets', icon: Ticket },
-  { to: '/admin/customers', label: 'Customers', icon: Users },
-  { to: '/admin/repositories', label: 'Repositories', icon: FolderGit2 },
-  { to: '/admin/agents', label: 'AI Agents', icon: Cpu },
-  { to: '/admin/testing', label: 'Testing & Verification', icon: FlaskConical },
-  { to: '/admin/github', label: 'GitHub Updates', icon: GitPullRequest },
-  { to: '/admin/reports', label: 'Reports & Analytics', icon: BarChart3 },
-  { to: '/admin/settings', label: 'System Settings', icon: Settings },
+  { to: '/admin',             label: 'Overview',      icon: Home,           end: true },
+  { to: '/admin/tickets',     label: 'Tickets',       icon: Ticket },
+  { to: '/admin/customers',   label: 'Customers',     icon: Users },
+  { to: '/admin/repositories',label: 'Repositories',  icon: FolderGit2 },
+  { to: '/admin/agents',      label: 'Agent runs',    icon: Cpu },
+  { to: '/admin/testing',     label: 'Testing',       icon: FlaskConical },
+  { to: '/admin/github',      label: 'Pull requests', icon: GitPullRequest },
+  { to: '/admin/reports',     label: 'Reports',       icon: BarChart3 },
+  { to: '/admin/settings',    label: 'Settings',      icon: Settings },
+]
+
+const notifications = [
+  { id: 1, title: 'Agent 3 generated a patch',    sub: 'T-102 · just now' },
+  { id: 2, title: 'T-100 resolved on GitHub',     sub: 'Nov 09, 05:20 PM' },
+  { id: 3, title: 'New ticket needs admin review', sub: 'T-111 · Nov 10, 09:40 AM' },
 ]
 
 export default function Shell({ title, subtitle, children }) {
   const { user, logout } = useApp()
   const navigate = useNavigate()
-  const [openMenu, setOpenMenu] = useState(false)
+  const [openMenu,  setOpenMenu]  = useState(false)
   const [openNotes, setOpenNotes] = useState(false)
-  const [openSide, setOpenSide] = useState(false)
-  const items = user?.role === 'admin' ? adminNav : customerNav
-  const letter = user?.role === 'admin' ? 'A' : 'C'
-  const name = user?.role === 'admin' ? 'Admin' : 'Customer'
+  const [openSide,  setOpenSide]  = useState(false)
+
+  const items  = user?.role === 'admin' ? adminNav : customerNav
+  const letter = (user?.name || (user?.role === 'admin' ? 'Admin' : 'Customer')).slice(0, 1).toUpperCase()
+  const name   = user?.name  || (user?.role === 'admin' ? 'Admin' : 'Customer')
+  const email  = user?.email || ''
+
+  const closeAll = () => { setOpenMenu(false); setOpenNotes(false) }
 
   return (
-    <div className="app-shell">
-      <aside className={`sidebar ${openSide ? 'open' : ''}`}>
+    <div className="app-shell" onClick={closeAll}>
+      {/* ── Sidebar ── */}
+      {openSide && <button className="scrim show" aria-label="Close menu" onClick={() => setOpenSide(false)} />}
+      <aside className={`sidebar ${openSide ? 'open' : ''}`} onClick={(e) => e.stopPropagation()}>
         <div className="brand">
-          <div className="brand-mark"><Bot size={20} /></div>
-          <div>
-            <h1>AI BugFixer</h1>
-            <p>AI Bug Diagnosis & Patch Resolution System</p>
+          <div className="brand-mark"><Bot size={18} /></div>
+          <div className="brand-text">
+            <h1>BugHound</h1>
+            <p>Bug reports to reviewed patches</p>
           </div>
         </div>
+
         <nav className="nav">
           {items.map((item) => (
-            <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => isActive ? 'active' : ''} onClick={() => setOpenSide(false)}>
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              className={({ isActive }) => isActive ? 'active' : ''}
+              onClick={() => setOpenSide(false)}
+            >
               <item.icon size={16} /> {item.label}
             </NavLink>
           ))}
         </nav>
+
         <div className="side-user">
           <div className="avatar sm">{letter}</div>
-          <div>
+          <div style={{ overflow: 'hidden' }}>
             <strong>{name}</strong>
-            <span>{user?.email}</span>
+            <span>{email}</span>
           </div>
-          <button className="icon-btn" title="Logout" onClick={() => { logout(); navigate('/login') }}><LogOut size={16} /></button>
+          <button
+            className="icon-btn"
+            title="Sign out"
+            onClick={() => { logout(); navigate('/login') }}
+          >
+            <LogOut size={15} />
+          </button>
         </div>
       </aside>
+
+      {/* ── Main area ── */}
       <section className="main">
-        <header className="topbar">
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-            <button className="menu-toggle" onClick={() => setOpenSide((v) => !v)}><Menu size={18} /></button>
-            <div>
+        <header className="topbar" onClick={(e) => e.stopPropagation()}>
+          <div className="topbar-left">
+            <button
+              className="menu-toggle"
+              onClick={() => setOpenSide((v) => !v)}
+              aria-label="Toggle sidebar"
+            >
+              {openSide ? <X size={18} /> : <Menu size={18} />}
+            </button>
+            <div className="topbar-title">
               <h2>{title}</h2>
               {subtitle && <p>{subtitle}</p>}
             </div>
           </div>
+
           <div className="top-actions">
-            <button className="bell" onClick={() => { setOpenNotes((v) => !v); setOpenMenu(false) }}>
-              <Bell size={18} /><i />
+            {/* Notifications */}
+            <button
+              className="bell"
+              onClick={(e) => { e.stopPropagation(); setOpenNotes((v) => !v); setOpenMenu(false) }}
+              aria-label="Notifications"
+            >
+              <Bell size={17} />
+              <i />
             </button>
-            <button className="who" onClick={() => { setOpenMenu((v) => !v); setOpenNotes(false) }}>
-              <span className="avatar sm">{letter}</span> {name} <ChevronDown size={16} />
+
+            {/* User menu */}
+            <button
+              className="who"
+              onClick={(e) => { e.stopPropagation(); setOpenMenu((v) => !v); setOpenNotes(false) }}
+            >
+              <span className="avatar sm">{letter}</span>
+              <span className="name-label">{name}</span>
+              <ChevronDown size={15} />
             </button>
+
+            {/* Notification panel */}
             {openNotes && (
-              <div className="note-pop">
-                <div className="note"><b>Agent 3 is generating a patch</b><span>T-102 · just now</span></div>
-                <div className="note"><b>T-100 resolved on GitHub</b><span>Nov 09, 05:20 PM</span></div>
-                <div className="note"><b>New ticket needs review</b><span>T-111 · Nov 10, 09:40 AM</span></div>
+              <div className="note-pop" onClick={(e) => e.stopPropagation()}>
+                <div style={{ padding: '8px 12px 6px', fontWeight: 700, fontSize: 13, color: 'var(--ink)', borderBottom: '1px solid var(--line)', marginBottom: 4 }}>
+                  Notifications
+                </div>
+                {notifications.map((n) => (
+                  <div className="note" key={n.id}>
+                    <b>{n.title}</b>
+                    <span>{n.sub}</span>
+                  </div>
+                ))}
               </div>
             )}
+
+            {/* User dropdown */}
             {openMenu && (
-              <div className="menu-pop">
-                {user?.role === 'customer' && <button onClick={() => navigate('/customer/profile')}>Profile</button>}
-                {user?.role === 'admin' && <button onClick={() => navigate('/admin/settings')}>System Settings</button>}
-                <button onClick={() => { logout(); navigate('/login') }}>Logout</button>
+              <div className="menu-pop" onClick={(e) => e.stopPropagation()}>
+                <div style={{ padding: '8px 12px 10px', borderBottom: '1px solid var(--line)', marginBottom: 4 }}>
+                  <div style={{ fontWeight: 700, fontSize: 13 }}>{name}</div>
+                  <div style={{ color: 'var(--muted)', fontSize: 12 }}>{email}</div>
+                </div>
+                {user?.role === 'customer' && (
+                  <button onClick={() => { navigate('/customer/profile'); closeAll() }}>
+                    <User size={14} style={{ marginRight: 6 }} /> Profile
+                  </button>
+                )}
+                {user?.role === 'admin' && (
+                  <button onClick={() => { navigate('/admin/settings'); closeAll() }}>
+                    <Settings size={14} style={{ marginRight: 6 }} /> System Settings
+                  </button>
+                )}
+                <button
+                  onClick={() => { logout(); navigate('/login') }}
+                  style={{ color: 'var(--red)', marginTop: 2 }}
+                >
+                  <LogOut size={14} style={{ marginRight: 6 }} /> Sign Out
+                </button>
               </div>
             )}
           </div>
         </header>
+
         <div className="content">{children}</div>
       </section>
     </div>

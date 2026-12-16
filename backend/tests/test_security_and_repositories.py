@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine
@@ -8,7 +10,8 @@ from app.core.config import settings
 from app.db import Base
 from app.models import AgentRun, Ticket, User
 from app.security import hash_password, verify_password
-from app.services.github import parse_repository_url
+from app.services.github import ensure_authorized, parse_repository_url
+from app.services.runner import _build_inputs, dispatch
 from app.services.workflow import WorkflowError, _valid_patch_path, mark_runner_result
 import app.services.workflow as workflow
 
@@ -21,6 +24,110 @@ def test_repository_parser_accepts_only_canonical_public_github_urls() -> None:
         parse_repository_url("https://github.com.evil.example/owner/project")
     with pytest.raises(HTTPException):
         parse_repository_url("https://user:pass@github.com/owner/project")
+
+
+def test_ci_dispatch_inputs_match_workflow_contract() -> None:
+    ticket = SimpleNamespace(
+        id=7,
+        repository="behra527/bughound-demo-target",
+        repository_url="https://github.com/behra527/bughound-demo-target",
+        base_branch="main",
+        base_commit_sha="4" * 40,
+        resulting_commit_sha="b" * 40,
+    )
+    patch = _build_inputs(ticket, phase="patch_tests", run_id="run-7", patch_diff="diff --git a/a b/a\n")
+    assert patch["resulting_commit_sha"] == ""
+    assert patch["patch_encoding"] == "zlib+base64"
+    assert patch["patch_b64"]
+    assert len(patch["patch_sha256"]) == 64
+    verify = _build_inputs(ticket, phase="post_pr_verification", run_id="run-8", patch_diff=None)
+    assert verify["resulting_commit_sha"] == "b" * 40
+    assert verify["patch_b64"] == ""
+    assert verify["patch_sha256"] == ""
+    assert verify["patch_encoding"] == ""
+
+
+def test_saved_settings_token_authorizes_github_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "github_token", "")
+    monkeypatch.setattr(settings, "github_actions_token", "")
+    monkeypatch.setattr(settings, "authorized_repositories", "owner/repo")
+    monkeypatch.setattr(
+        "app.services.github.read_system_setting",
+        lambda key, db=None: "ghp_saved_token_value" if key == "github_token" else "",
+    )
+
+    ensure_authorized("owner/repo", write=True)
+
+
+def test_github_write_is_blocked_when_no_token_is_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "github_token", "")
+    monkeypatch.setattr(settings, "github_actions_token", "")
+    monkeypatch.setattr(settings, "authorized_repositories", "")
+    monkeypatch.setattr("app.services.github.read_system_setting", lambda key, db=None: "")
+
+    with pytest.raises(HTTPException) as caught:
+        ensure_authorized("owner/repo", write=True)
+    assert caught.value.status_code == 503
+
+
+def test_dispatch_correlates_a_run_when_github_returns_no_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.services.runner.time.sleep", lambda *_args, **_kwargs: None)
+
+    class Response:
+        def __init__(self, status_code, payload=None, text=""):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.text = text
+
+        def json(self):
+            return self._payload
+
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, endpoint, content, headers):
+            return Response(204)
+
+        def get(self, endpoint, params=None, headers=None):
+            return Response(
+                200,
+                {
+                    "workflow_runs": [
+                        {
+                            "id": 42,
+                            "event": "workflow_dispatch",
+                            "head_branch": "main",
+                            "created_at": "2099-01-01T00:00:00Z",
+                            "url": "https://api.github.com/repos/behra527/bughound/actions/runs/42",
+                            "html_url": "https://github.com/behra527/bughound/actions/runs/42",
+                        }
+                    ]
+                },
+            )
+
+    monkeypatch.setattr("app.services.runner.httpx.Client", Client)
+    ticket = SimpleNamespace(
+        id=7,
+        repository="owner/repo",
+        repository_url="https://github.com/owner/repo",
+        base_branch="main",
+        base_commit_sha="a" * 40,
+        resulting_commit_sha=None,
+        github_token=None,
+    )
+
+    result = dispatch(ticket, phase="patch_tests", run_id="run-7", patch_diff="diff --git a/a b/a\n", token="ghp_test")
+
+    assert result["accepted"] is True
+    assert result["workflow_run_id"] == 42
+    assert result["html_url"].endswith("/actions/runs/42")
 
 
 def test_password_hash_is_salted_and_verified() -> None:

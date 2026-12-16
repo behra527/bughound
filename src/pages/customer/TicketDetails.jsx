@@ -43,8 +43,8 @@ export default function TicketDetails() {
   }
 
   return (
-    <Shell title="Ticket Details" subtitle="">
-      <Link to="/customer/tickets" className="linkish" style={{ display: 'inline-flex', gap: 6, marginBottom: 8 }}><ArrowLeft size={14} /> Ticket Details</Link>
+    <Shell title={ticket.id} subtitle={ticket.title}>
+      <Link to="/customer/tickets" className="linkish" style={{ display: 'inline-flex', gap: 6, marginBottom: 8 }}><ArrowLeft size={14} /> All tickets</Link>
       <div className="split">
         <div>
           <TicketBanner ticket={ticket} />

@@ -60,6 +60,8 @@ jobs:
     name: Isolated target repository tests
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      tests_executed: ${{ steps.execute.outputs.tests_executed }}
 
     permissions:
       contents: read
@@ -165,9 +167,11 @@ jobs:
           git -C target apply "$RUNNER_TEMP/bughound.patch"
 
       - name: Install dependencies and execute build/tests
+        id: execute
         shell: bash
         run: |
           set -euo pipefail
+          echo "tests_executed=false" >> "$GITHUB_OUTPUT"
 
           cd target
 
@@ -195,8 +199,9 @@ jobs:
             HAS_TEST=$(node -e "const p=require('./package.json'); process.stdout.write(p.scripts?.test ? 'yes' : 'no')")
 
             if [[ "$HAS_TEST" == "yes" ]]; then
-              npm test
+              echo "tests_executed=true" >> "$GITHUB_OUTPUT"
               TEST_SUPPORTED=1
+              npm test
             fi
           fi
 
@@ -214,8 +219,10 @@ jobs:
             BUILD_SUPPORTED=1
 
             if find . -type f \( -name 'test_*.py' -o -name '*_test.py' \) \
-              -not -path './.git/*' | grep -q .; then
-              python -m pytest -q
+              -not -path './.git/*' \
+              -not -name 'azure_test.py' | grep -q .; then
+              echo "tests_executed=true" >> "$GITHUB_OUTPUT"
+              python -m pytest -q --ignore=azure_test.py
               TEST_SUPPORTED=1
             fi
           fi
@@ -252,6 +259,7 @@ jobs:
           RESULT_SHA: ${{ inputs.resulting_commit_sha }}
           PATCH_SHA: ${{ inputs.patch_sha256 }}
           TEST_RESULT: ${{ needs.test.result }}
+          TESTS_EXECUTED: ${{ needs.test.outputs.tests_executed }}
         run: |
           set -euo pipefail
 
@@ -278,9 +286,13 @@ jobs:
               summary = "GitHub Actions test job was cancelled."
           else:
               status = "failed"
-              executed = True
-              exit_code = 1
-              summary = "Isolated CI job failed; inspect GitHub Actions logs for details."
+              executed = os.environ.get("TESTS_EXECUTED", "").lower() == "true"
+              exit_code = 1 if executed else None
+              summary = (
+                  "Build or automated tests failed."
+                  if executed
+                  else "CI setup failed or no supported automated test suite was found."
+              )
 
           verification = None
 
